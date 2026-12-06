@@ -42,6 +42,14 @@ blob_fixups: blob_fixups_user_type = {
     ): blob_fixup()
         .regex_replace('xml=version', 'xml version'),
     (
+        'odm/etc/camera/sceneDetection.xml',
+        'odm/etc/camera/xiaomiSceneDetection.xml',
+    ): blob_fixup()
+        .regex_replace(
+            '<indoors_no_se_enable>1</indoors_no_se_enable>',
+            '<indoors_no_se_enable>0</indoors_no_se_enable>',
+        ),
+    (
         'odm/lib64/libailab_rawhdr.so',
         'odm/lib64/libxmi_high_dynamic_range_cdsp.so',
     ): blob_fixup()
