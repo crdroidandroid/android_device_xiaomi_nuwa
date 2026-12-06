@@ -41,6 +41,11 @@ blob_fixups: blob_fixups_user_type = {
         'odm/etc/camera/motiontuning.xml'
     ): blob_fixup()
         .regex_replace('xml=version', 'xml version'),
+    'odm/etc/camera/camxoverridesettings.txt': blob_fixup()
+        .regex_replace(
+            '#720P@30 0x01 1080P@30 0x02 1080P@60 0x04 4K@30 0x08\nvideoSATSupportedRange=0x8F',
+            '#720P@30 0x01 1080P@30 0x02 1080P@60 0x04 4K@30 0x08 4K@60 0x10\nvideoSATSupportedRange=0x9F',
+        ),
     (
         'odm/etc/camera/sceneDetection.xml',
         'odm/etc/camera/xiaomiSceneDetection.xml',

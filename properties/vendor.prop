@@ -1,3 +1,6 @@
+# Camera
+persist.vendor.enable.sat.dualcam=0
+
 # Display
 vendor.display.aspect_ratio_threshold=1
 
