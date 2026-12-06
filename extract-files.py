@@ -21,6 +21,10 @@ from extract_utils.main import (
     ExtractUtilsModule,
 )
 
+from camera_fixups import (
+    blob_fixup_night_denoise,
+)
+
 namespace_imports = [
     'device/xiaomi/nuwa',
     'device/xiaomi/sm8550-common',
@@ -35,6 +39,8 @@ lib_fixups: lib_fixups_user_type = {
 }
 
 blob_fixups: blob_fixups_user_type = {
+    'odm/lib64/libarcsoft_super_night_raw.so': blob_fixup()
+        .call(blob_fixup_night_denoise),
     (
         'odm/etc/camera/enhance_motiontuning.xml',
         'odm/etc/camera/night_motiontuning.xml',
