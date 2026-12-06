@@ -45,6 +45,10 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(
             '#720P@30 0x01 1080P@30 0x02 1080P@60 0x04 4K@30 0x08\nvideoSATSupportedRange=0x8F',
             '#720P@30 0x01 1080P@30 0x02 1080P@60 0x04 4K@30 0x08 4K@60 0x10\nvideoSATSupportedRange=0x9F',
+        )
+        .regex_replace(
+            'multiCameraEnable=TRUE\n',
+            'multiCameraEnable=TRUE\nmultiCameraFrameSyncMask=0\n',
         ),
     (
         'odm/etc/camera/sceneDetection.xml',
