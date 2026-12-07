@@ -23,6 +23,15 @@ from extract_utils.main import (
 
 from camera_fixups import (
     blob_fixup_night_denoise,
+    blob_fixup_elf_patch,
+    blob_fixup_replace_once,
+    FRONT_SE_GS_PATCHES,
+    FRONT_SE_AIASD_PATCHES,
+    HDR_ON_AIASD_PATCHES,
+    FRONT_SE_MIHAL_PATCHES,
+    HDR_ON_CHECKER_PATCHES,
+    FRONT_SE_SN_NODE,
+    FRONT_SE_SRC_LINK,
 )
 
 namespace_imports = [
@@ -41,6 +50,26 @@ lib_fixups: lib_fixups_user_type = {
 blob_fixups: blob_fixups_user_type = {
     'odm/lib64/libarcsoft_super_night_raw.so': blob_fixup()
         .call(blob_fixup_night_denoise),
+    'odm/lib64/com.qti.feature2.gs.sm8550.so': blob_fixup()
+        .call(blob_fixup_elf_patch, FRONT_SE_GS_PATCHES, 0x13F400),
+    'odm/lib64/camera/components/com.mi.node.aiasd.so': blob_fixup()
+        .call(blob_fixup_elf_patch, FRONT_SE_AIASD_PATCHES + HDR_ON_AIASD_PATCHES, 0x45700),
+    'odm/etc/camera/xiaomi/frontsinglesnapshot.json': blob_fixup()
+        .call(blob_fixup_replace_once,
+            ('      "Node": [\n', '      "Node": [\n' + FRONT_SE_SN_NODE),
+            (FRONT_SE_SRC_LINK, FRONT_SE_SRC_LINK.replace('HDRInstance0', 'MiAiPortraitSuperNight') +
+                '        {\n            "SrcPort": {\n                "PortId": 0,\n'
+                '                "NodeInstance": "MiAiPortraitSuperNight"\n            },\n'
+                '            "DstPort": {\n                "PortId": 0,\n'
+                '                "NodeInstance": "HDRInstance0"\n            }\n        },\n'),
+        ),
+    'odm/etc/camera/xiaomi/mivivendorstreamconfig.json': blob_fixup()
+        .call(blob_fixup_replace_once,
+            ('"Signature": "SingleFront",\n                "BufferLimitCnt": 3,',
+             '"Signature": "SingleFront",\n                "BufferLimitCnt": 8,'),
+            ('// 0001 0010, 0x12, vendorMfnr/hdr\n                "FeatureMask" : 18,',
+             '// 0001 0001 0010, 0x112, vendorMfnr/hdr/sn\n                "FeatureMask" : 274,'),
+        ),
     (
         'odm/etc/camera/enhance_motiontuning.xml',
         'odm/etc/camera/night_motiontuning.xml',
@@ -55,6 +84,10 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(
             'multiCameraEnable=TRUE\n',
             'multiCameraEnable=TRUE\nmultiCameraFrameSyncMask=0\n',
+        )
+        .regex_replace(
+            'MIVISuperNightSupportMask=0x3C170717\n',
+            'MIVISuperNightSupportMask=0x3C170737\n',
         ),
     (
         'odm/etc/camera/sceneDetection.xml',
@@ -106,7 +139,10 @@ blob_fixups: blob_fixups_user_type = {
     'odm/lib64/hw/camera.xiaomi.so'
     ): blob_fixup()
         .replace_needed('libui.so', 'libui-v33.so')
-        .add_needed('libprocessgroup_shim.so'),
+        .add_needed('libprocessgroup_shim.so')
+        .call(blob_fixup_elf_patch, FRONT_SE_MIHAL_PATCHES),
+    'odm/lib64/libxmi_hdr_checker.so': blob_fixup()
+        .call(blob_fixup_elf_patch, HDR_ON_CHECKER_PATCHES),
 }
 
 module = ExtractUtilsModule(
