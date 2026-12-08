@@ -4,3 +4,6 @@ persist.vendor.touchfeature.                    u:object_r:vendor_touchfeature_p
 ro.vendor.touchfeature.type                     u:object_r:vendor_touchfeature_prop:s0
 vendor.panel.                                   u:object_r:vendor_panel_info_prop:s0
 vendor.touchfeature.                            u:object_r:vendor_touchfeature_prop:s0
+
+# Camera
+persist.vendor.camera.front_crisp               u:object_r:vendor_camera_front_crisp_prop:s0

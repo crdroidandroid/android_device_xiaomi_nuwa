@@ -2,3 +2,9 @@
 vendor_public_prop(vendor_panel_info_prop)
 vendor_restricted_prop(vendor_touchfeature_prop)
 vendor_restricted_prop(vendor_touch_hostprocess_prop)
+
+# Camera
+vendor_public_prop(vendor_camera_front_crisp_prop)
+# Set by MiuiCamera (platform_app, a coredomain); neverallow in property.te
+# forbids coredomain from setting vendor props unless exempted
+typeattribute vendor_camera_front_crisp_prop extended_core_property_type;

@@ -120,9 +120,13 @@ blob_fixups: blob_fixups_user_type = {
     'odm/etc/camera/miai_psn_config.yaml': blob_fixup()
         .call(blob_fixup_replace_once,
             ('    dldenoise_lux_thres: 250\n    dldenoise_iso_thres: 230\n',
-             '    dldenoise_lux_thres: 360\n    dldenoise_iso_thres: 1200\n'),
+             '    dldenoise_lux_thres: 440\n    dldenoise_iso_thres: 3600\n'),
             ('    m_min_front_dlw: 0.2\n    m_max_front_dlw: 0.4\n    m_min_back_dlw: 0.4\n    m_max_back_dlw: 0.7\n    nlm_window_size: 7\n',
-             '    m_min_front_dlw: 0.08\n    m_max_front_dlw: 0.18\n    m_min_back_dlw: 0.25\n    m_max_back_dlw: 0.45\n    nlm_window_size: 5\n'),
+             '    m_min_front_dlw: 0.0\n    m_max_front_dlw: 0.08\n    m_min_back_dlw: 0.15\n    m_max_back_dlw: 0.30\n    nlm_window_size: 3\n'),
+            ('    portrait_sharp_0: 1.2 # 2.0\n    portrait_sharp_1: 1.0 # 1.6\n    portrait_sharp_2: 0.8 # 1.2\n    portrait_sharp_3: 0.6 # 1.2\n',
+             '    portrait_sharp_0: 1.4 # 2.0\n    portrait_sharp_1: 1.2 # 1.6\n    portrait_sharp_2: 1.0 # 1.2\n    portrait_sharp_3: 0.8 # 1.2\n'),
+            ('    blend_sharpen_lux_thres: 400\n',
+             '    blend_sharpen_lux_thres: 500\n'),
         ),
     'odm/etc/camera/hdrcheckerparamsettings.yml': blob_fixup()
         .call(blob_fixup_replace_once,

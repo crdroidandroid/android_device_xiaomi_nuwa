@@ -13,6 +13,9 @@ $(call inherit-product, vendor/xiaomi/nuwa/nuwa-vendor.mk)
 # Camera
 $(call inherit-product-if-exists, device/xiaomi/nuwa-miuicamera/device.mk)
 
+PRODUCT_COPY_FILES += \
+    vendor/xiaomi/nuwa/proprietary/odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global_crisp.bin:$(TARGET_COPY_OUT_ODM)/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global_crisp.bin
+
 # Media profiles
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/config/media_profiles_nuwa.xml:$(TARGET_COPY_OUT_ODM)/etc/media_profiles_nuwa.xml

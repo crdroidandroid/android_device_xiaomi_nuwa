@@ -4,3 +4,6 @@ allow init tpevent:process { rlimitinh siginh transition };
 allow init touchreport_exec:file { execute getattr open read };
 allow init touchreport:process { rlimitinh siginh transition };
 set_prop(vendor_init, vendor_touchfeature_prop)
+
+# Camera front Chromatix profile bind-mount
+allow init vendor_file:file mounton;

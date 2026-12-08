@@ -1,2 +1,5 @@
 # Touchfeature
 allow platform_app_all hal_touchfeature_xiaomi_hwservice:hwservice_manager find;
+
+# Camera
+set_prop(platform_app_all, vendor_camera_front_crisp_prop)

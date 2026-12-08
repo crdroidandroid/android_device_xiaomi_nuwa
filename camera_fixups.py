@@ -310,45 +310,73 @@ def blob_fixup_front_chromatix_lowlight(ctx, file, file_path, *args, **kwargs):
         return regs
 
     orig_data = bytes(data)
-    anr_modes = 0
-    asf_modes = 0
-    seen_writes = set()
-    for rec in recs:
-        if rec[1] == 'anr14_ipe_v2' and is_snap_t4_0(rec[4]):
-            regs = collect_regions(rec)
-            assert len(regs) == 11, f'unexpected ANR14 region count {len(regs)}'
-            orig = [orig_data[o:o + s] for o, s in regs]
-            assert orig[6] != orig[4], 'front Chromatix already patched'
-            for dst_b, src_b in ((6, 4), (7, 5), (8, 5), (9, 5), (10, 6)):
-                do, ds = regs[dst_b]
-                assert ds == len(orig[src_b]) == 8544
-                data[do:do + ds] = orig[src_b]
-                seen_writes.add(('anr14', do))
-            anr_modes += 1
-        elif rec[1] == 'asf35_ipe_v2' and is_snap_t4_0(rec[4]):
-            regs = collect_regions(rec)
-            assert len(regs) == 17, f'unexpected ASF35 region count {len(regs)}'
-            orig = [orig_data[o:o + s] for o, s in regs]
-            for dst_b in (6, 7, 8):
-                do, ds = regs[dst_b]
-                assert ds == len(orig[5]) == 4360
-                data[do:do + ds] = orig[5]
-                seen_writes.add(('asf35', do))
-            for dst_b in range(15, len(regs)):
-                do, ds = regs[dst_b]
-                assert ds == len(orig[14]) == 4360
-                data[do:do + ds] = orig[14]
-                seen_writes.add(('asf35', do))
-            asf_modes += 1
 
-    assert anr_modes == 4 and asf_modes == 4 and len(seen_writes) == 8, (
-        f'unexpected Snapshot T4=0 patch counts: anr={anr_modes}, asf={asf_modes}, writes={len(seen_writes)}'
+    def build_variant(anr_map, asf_high_dsts, asf_high_src, asf_tail_src, anr_copy_len=8544):
+        out = bytearray(orig_data)
+        anr_modes = 0
+        asf_modes = 0
+        seen_writes = set()
+        for rec in recs:
+            if rec[1] == 'anr14_ipe_v2' and is_snap_t4_0(rec[4]):
+                regs = collect_regions(rec)
+                assert len(regs) == 11, f'unexpected ANR14 region count {len(regs)}'
+                orig = [orig_data[o:o + s] for o, s in regs]
+                assert orig[6] != orig[4], 'front Chromatix already patched'
+                for dst_b, src_b in anr_map:
+                    do, ds = regs[dst_b]
+                    assert ds == len(orig[src_b]) == 8544
+                    out[do:do + anr_copy_len] = orig[src_b][:anr_copy_len]
+                    seen_writes.add(('anr14', do))
+                anr_modes += 1
+            elif rec[1] == 'asf35_ipe_v2' and is_snap_t4_0(rec[4]):
+                regs = collect_regions(rec)
+                assert len(regs) == 17, f'unexpected ASF35 region count {len(regs)}'
+                orig = [orig_data[o:o + s] for o, s in regs]
+                for dst_b in asf_high_dsts:
+                    do, ds = regs[dst_b]
+                    assert ds == len(orig[asf_high_src]) == 4360
+                    out[do:do + ds] = orig[asf_high_src]
+                    seen_writes.add(('asf35', do))
+                for dst_b in range(15, len(regs)):
+                    do, ds = regs[dst_b]
+                    assert ds == len(orig[asf_tail_src]) == 4360
+                    out[do:do + ds] = orig[asf_tail_src]
+                    seen_writes.add(('asf35', do))
+                asf_modes += 1
+
+        expected_writes = len(anr_map) + len(asf_high_dsts) + 2
+        assert anr_modes == 4 and asf_modes == 4 and len(seen_writes) >= 8, (
+            f'unexpected Snapshot T4=0 patch counts: anr={anr_modes}, asf={asf_modes}, writes={len(seen_writes)} (exp~{expected_writes})'
+        )
+        new_crc = zlib.crc32(out[:-4]) & 0xFFFFFFFF
+        struct.pack_into('<I', out, len(out) - 4, new_crc)
+        return out
+
+    # Balanced (default): ISO 800/1600/2350 ANR14 + ISO 1600 ASF35 for ISO >= 2350
+    balanced = build_variant(
+        ((6, 4), (7, 5), (8, 5), (9, 5), (10, 6)),
+        asf_high_dsts=(6, 7, 8),
+        asf_high_src=5,
+        asf_tail_src=14,
     )
-
-    new_crc = zlib.crc32(data[:-4]) & 0xFFFFFFFF
-    struct.pack_into('<I', data, len(data) - 4, new_crc)
     with open(file_path, 'wb') as f:
-        f.write(data)
+        f.write(balanced)
+
+    # Crisp (opt-in via MiuiCamera Settings toggle): copy only Pass 0 (full-res
+    # fine detail, 2136 bytes) from ISO 400/800/1600 ANR14 while keeping stock
+    # Pass 1-3 (medium/coarse shadow & wall denoise, 6408 bytes) intact, paired
+    # with ISO 800 ASF35 across dim indoor (bin 5) and pitch-dark (bins 6..10).
+    crisp = build_variant(
+        ((5, 3), (6, 3), (7, 4), (8, 4), (9, 4), (10, 5)),
+        asf_high_dsts=(5, 6, 7, 8),
+        asf_high_src=4,
+        asf_tail_src=13,
+        anr_copy_len=2136,
+    )
+    crisp_path = file_path.replace('.bin', '_crisp.bin')
+    assert crisp_path != file_path
+    with open(crisp_path, 'wb') as f:
+        f.write(crisp)
 
 
 def blob_fixup_wide_chromatix_ev(ctx, file, file_path, *args, **kwargs):

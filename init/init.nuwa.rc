@@ -16,3 +16,13 @@ on boot
     # High touch polling rate
     chown system system /sys/devices/virtual/touch/touch_dev/bump_sample_rate
     chmod 0660 /sys/devices/virtual/touch/touch_dev/bump_sample_rate
+
+# Front camera low-light detail profile (Balanced vs Crisp)
+on property:persist.vendor.camera.front_crisp=1
+    umount /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin
+    mount none /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global_crisp.bin /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin bind
+    restart vendor.camera-provider
+
+on property:persist.vendor.camera.front_crisp=0
+    umount /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin
+    restart vendor.camera-provider
