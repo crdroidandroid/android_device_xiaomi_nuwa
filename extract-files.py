@@ -30,6 +30,11 @@ from camera_fixups import (
     HDR_ON_AIASD_PATCHES,
     FRONT_SE_MIHAL_PATCHES,
     HDR_ON_CHECKER_PATCHES,
+    FRONT_GLOBAL_TUNING_PATCHES,
+    blob_fixup_front_chromatix_lowlight,
+    blob_fixup_rawhdr_denoise_wide,
+    blob_fixup_rawhdr_denoise_uw,
+    RAWHDR_MERGE_FIXUPS,
     FRONT_SE_SN_NODE,
     FRONT_SE_SRC_LINK,
 )
@@ -88,7 +93,57 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(
             'MIVISuperNightSupportMask=0x3C170717\n',
             'MIVISuperNightSupportMask=0x3C170737\n',
+        )
+        .regex_replace(
+            'isPortraitRepairSupportMask=0x26\n',
+            'isPortraitRepairSupportMask=0x15\n',
+        )
+        .regex_replace(
+            'isLargeRamPortraitRepairSupportMask=0x2e\n',
+            'isLargeRamPortraitRepairSupportMask=0x15\n',
         ),
+    'odm/lib64/hw/camera.qcom.so': blob_fixup()
+        .call(blob_fixup_elf_patch, FRONT_GLOBAL_TUNING_PATCHES),
+    'odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin': blob_fixup()
+        .call(blob_fixup_front_chromatix_lowlight),
+    'odm/etc/camera/miai_psn_config.yaml': blob_fixup()
+        .call(blob_fixup_replace_once,
+            ('    dldenoise_lux_thres: 250\n    dldenoise_iso_thres: 230\n',
+             '    dldenoise_lux_thres: 360\n    dldenoise_iso_thres: 1200\n'),
+            ('    m_min_front_dlw: 0.2\n    m_max_front_dlw: 0.4\n    m_min_back_dlw: 0.4\n    m_max_back_dlw: 0.7\n    nlm_window_size: 7\n',
+             '    m_min_front_dlw: 0.08\n    m_max_front_dlw: 0.18\n    m_min_back_dlw: 0.25\n    m_max_back_dlw: 0.45\n    nlm_window_size: 5\n'),
+        ),
+    'odm/etc/camera/hdrcheckerparamsettings.yml': blob_fixup()
+        .call(blob_fixup_replace_once,
+            ('    ev_lowlight: [-30, 0, -12]\n    ev_lowlight_bright: [-30, 0, -12]\n',
+             '    ev_lowlight: [-36, 0, -18]\n    ev_lowlight_bright: [-36, 0, -18]\n'),
+            ('    ev_limit: [[-12, -30], [-12, -30], [-12, -30], [-12, -30]]\n',
+             '    ev_limit: [[-18, -36], [-18, -36], [-18, -36], [-18, -36]]\n'),
+            ('    ev_attenuation: [-24, -24, -24, -24]\n',
+             '    ev_attenuation: [-36, -36, -36, -36]\n'),
+            ('          luxindex: [300, 250, 250, 250]\n',
+             '          luxindex: [380, 380, 380, 380]\n'),
+            ('      ev_comp_coef: [-9, -6, -6, -6]\n',
+             '      ev_comp_coef: [-12, -12, -12, -12]\n'),
+        ),
+    'odm/etc/camera/miai_hdr_raw_classic_config.yaml': blob_fixup()
+        .call(blob_fixup_replace_once, *RAWHDR_MERGE_FIXUPS),
+    'odm/etc/camera/miai_hdr_raw_vivid_config.yaml': blob_fixup()
+        .call(blob_fixup_replace_once,
+            *RAWHDR_MERGE_FIXUPS,
+            ('    Lighten_sky:\n      is_lighten: 1\n',
+             '    Lighten_sky:\n      is_lighten: 0\n'),
+        ),
+    (
+        'odm/etc/camera/miai_hdr_raw_denoise_wide_classic_config.yaml',
+        'odm/etc/camera/miai_hdr_raw_denoise_wide_vivid_config.yaml',
+    ): blob_fixup()
+        .call(blob_fixup_rawhdr_denoise_wide),
+    (
+        'odm/etc/camera/miai_hdr_raw_denoise_uw_classic_config.yaml',
+        'odm/etc/camera/miai_hdr_raw_denoise_uw_vivid_config.yaml',
+    ): blob_fixup()
+        .call(blob_fixup_rawhdr_denoise_uw),
     (
         'odm/etc/camera/sceneDetection.xml',
         'odm/etc/camera/xiaomiSceneDetection.xml',
