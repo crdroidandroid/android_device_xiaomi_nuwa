@@ -351,6 +351,125 @@ def blob_fixup_front_chromatix_lowlight(ctx, file, file_path, *args, **kwargs):
         f.write(data)
 
 
+def blob_fixup_wide_chromatix_ev(ctx, file, file_path, *args, **kwargs):
+    """Balance IMX989 wide daylight/indoor AEC FrameSA luma targets.
+
+    Stock Xiaomi tuning sets IMX989 daylight FrameSA linear luma targets to
+    54-57 (21.2%-22.4% reflectance, ~+0.25 to +0.32 EV above standard 18%
+    linear middle grey = 45.9) and indoor targets to 45-52, which lifts
+    shadows and washes out Video and indoor Photo exposure.
+
+    Scale bright FrameSA trigger2Data curves (lux 0 target >= 50.0) by 0.80x
+    for lux_start <= 350, bringing daylight targets to 43.2-45.6 (18% grey)
+    and indoor targets to 36.0-41.6 while leaving already-darker profiles
+    (< 50.0, e.g. Leica Authentic) and low-light/night bins (lux > 350)
+    untouched.
+    """
+    import struct
+    import zlib
+
+    with open(file_path, 'rb') as f:
+        data = bytearray(f.read())
+
+    orig_crc = struct.unpack_from('<I', data, len(data) - 4)[0]
+    calc_crc = zlib.crc32(data[:-4]) & 0xFFFFFFFF
+    assert orig_crc == calc_crc, (
+        f'wide chromatix CRC mismatch before patch: '
+        f'stored=0x{orig_crc:08x} calc=0x{calc_crc:08x}'
+    )
+
+    secs = {}
+    for i in range(3):
+        sid, off, sz = struct.unpack_from('<III', data, 0xA8 + i * 12)
+        secs[sid] = (off, sz)
+    sec0_off, sec0_sz = secs[0]
+    sec1_off, _ = secs[1]
+    n_rec = (sec0_sz - 4) // 60
+
+    recs = []
+    for i in range(n_rec):
+        ro = sec0_off + 4 + i * 60
+        name = data[ro:ro + 32].split(b'\x00', 1)[0].decode('ascii', 'ignore')
+        vals = struct.unpack_from('<IIIIiii', data, ro + 32)
+        recs.append((i, name, vals[3], vals[4]))
+
+    frame_sas = [
+        r for r in recs
+        if r[1] == 'description'
+        and data[sec1_off + r[2]:sec1_off + r[2] + 8] == b'FrameSA\x00'
+    ]
+    assert len(frame_sas) == 49, f'unexpected FrameSA count {len(frame_sas)}'
+
+    seen = set()
+    patched = 0
+    skipped = 0
+    for fs in frame_sas:
+        for j in range(fs[0], min(len(recs), fs[0] + 20)):
+            r = recs[j]
+            if r[1] == 'trigger2Data' and r[3] >= 64 and r[2] not in seen:
+                seen.add(r[2])
+                nq = r[3] // 16
+                first_q = struct.unpack_from('<4f', data, sec1_off + r[2])
+                if first_q[2] < 50.0:
+                    skipped += 1
+                    continue
+                for q in range(nq):
+                    off = sec1_off + r[2] + q * 16
+                    a, b, c, d_val = struct.unpack_from('<4f', data, off)
+                    if a <= 350.0 and c > 10.0:
+                        struct.pack_into(
+                            '<4f', data, off,
+                            a, b, round(c * 0.80, 1), round(d_val * 0.80, 1),
+                        )
+                patched += 1
+
+    assert len(seen) == 19 and patched == 15 and skipped == 4, (
+        f'unexpected FrameSA patch counts: unique={len(seen)}, '
+        f'patched={patched}, skipped={skipped}'
+    )
+
+    # Smooth AWB temporal convergence (tmpConvV1):
+    # Stock Xiaomi tuning sets Video normalConvSpeed (offset +32 in 36-byte
+    # tmpConvV1 record) to 0.30 (2x Photo's 0.15), causing abrupt AWB snaps
+    # in ~6 frames (~0.1-0.2s) in mixed lighting. Lower Video to 0.08 and
+    # Photo/Base to 0.10 while keeping startup fastConvSpeed (0.60 for first
+    # 30 frames) intact so camera launch still locks WB immediately.
+    tmp_convs = [r for r in recs if r[1] == 'tmpConvV1']
+    assert len(tmp_convs) == 7, f'unexpected tmpConvV1 count {len(tmp_convs)}'
+    seen_tmp = set()
+    patched_photo_awb = 0
+    patched_video_awb = 0
+    for r in tmp_convs:
+        off, sz = r[2], r[3]
+        assert sz == 36, f'unexpected tmpConvV1 size {sz}'
+        if off in seen_tmp:
+            continue
+        seen_tmp.add(off)
+        fast_spd, fast_cnt, norm_spd = struct.unpack_from(
+            '<fIf', data, sec1_off + off + 24,
+        )
+        assert abs(fast_spd - 0.60) < 1e-4 and fast_cnt == 30, (
+            f'unexpected tmpConvV1 header: fast={fast_spd}, cnt={fast_cnt}'
+        )
+        if abs(norm_spd - 0.15) < 1e-4:
+            struct.pack_into('<f', data, sec1_off + off + 32, 0.10)
+            patched_photo_awb += 1
+        elif abs(norm_spd - 0.30) < 1e-4:
+            struct.pack_into('<f', data, sec1_off + off + 32, 0.08)
+            patched_video_awb += 1
+        else:
+            raise AssertionError(f'unexpected tmpConvV1 normalConvSpeed {norm_spd}')
+    assert patched_photo_awb == 1 and patched_video_awb == 1, (
+        f'unexpected tmpConvV1 patch counts: photo={patched_photo_awb}, '
+        f'video={patched_video_awb}'
+    )
+
+    new_crc = zlib.crc32(data[:-4]) & 0xFFFFFFFF
+    struct.pack_into('<I', data, len(data) - 4, new_crc)
+    with open(file_path, 'wb') as f:
+        f.write(data)
+
+
 def _patch_rawhdr_denoise_yaml(
     file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
     portrait_wgt,
