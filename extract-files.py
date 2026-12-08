@@ -125,6 +125,22 @@ blob_fixups: blob_fixups_user_type = {
         ),
     'odm/etc/camera/hdrcheckerparamsettings.yml': blob_fixup()
         .call(blob_fixup_replace_once,
+            ('      HDR-AUTO: # [uw, wide, 2x, tele]\n'
+             '        real_drc_gain: [3.5, 6.0, 3.5, 3.5]\n'
+             '        real_drc_gain_with_face: [2.75, 4.0, 2.75, 2.75]\n'
+             '        luxindex: [360, 325, 360, 360]\n',
+             '      HDR-AUTO: # [uw, wide, 2x, tele]\n'
+             '        real_drc_gain: [3.5, 3.5, 3.5, 3.5]\n'
+             '        real_drc_gain_with_face: [2.75, 2.75, 2.75, 2.75]\n'
+             '        luxindex: [360, 360, 360, 360]\n'),
+            ('      enable_on: [1, 1, 1, 1]\n'
+             '      exp_time: [30, 30, 30, 30]\n'
+             '      luxindex: [325, 325, 325, 325]\n',
+             '      enable_on: [1, 1, 1, 1]\n'
+             '      exp_time: [30, 30, 30, 30]\n'
+             '      luxindex: [450, 325, 325, 325]\n'),
+            ('      detect_with_model:\n        enable: [1, 0, 0, 0]\n',
+             '      detect_with_model:\n        enable: [0, 0, 0, 0]\n'),
             ('    ev_lowlight: [-30, 0, -12]\n    ev_lowlight_bright: [-30, 0, -12]\n',
              '    ev_lowlight: [-36, 0, -18]\n    ev_lowlight_bright: [-36, 0, -18]\n'),
             ('    ev_limit: [[-12, -30], [-12, -30], [-12, -30], [-12, -30]]\n',

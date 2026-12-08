@@ -18,27 +18,39 @@ def blob_fixup_night_denoise(
     # ArcSoft SuperNight per-ISO tuning rows (48 bytes): mode, ISO upper bound,
     # int64 use_outer_param, then brightness, curve shadow/mid/highlight/contrast,
     # tone contrast/length and AI denoise intensity. -100 keeps the library
-    # default (~75-87). Use 40 there and lower the explicit high ISO values by 20.
+    # default (~75-87). Replace every AI denoise value with a lighter per-lens
+    # curve so fine luminance grain and texture survive instead of being
+    # smeared, and lift the ultrawide brightness which stock pulls negative.
+    # Stay above 30: the library hard-switches to a much weaker path below it.
     import struct
 
     with open(file_path, 'rb') as f:
         data = bytearray(f.read())
 
-    rows = []
+    row_offsets = []
     off = 0
     while (off := data.find(struct.pack('<iIq', 2029, 200, 1), off)) != -1:
         o = off
         while struct.unpack_from('<i', data, o)[0] in (2029, 2030, 2031) and \
                 struct.unpack_from('<q', data, o + 8)[0] == 1:
-            rows.append(o + 44)
+            row_offsets.append(o)
             o += 48
         off = o
-    assert len(rows) == 175, f'unexpected SuperNight table layout ({len(rows)} rows)'
+    assert len(row_offsets) == 175, f'unexpected SuperNight table layout ({len(row_offsets)} rows)'
 
-    for o in rows:
-        value = struct.unpack_from('<i', data, o)[0]
-        assert value == -100 or 75 <= value <= 90, 'already patched'
-        struct.pack_into('<i', data, o, 40 if value == -100 else max(40, value - 20))
+    for o in row_offsets:
+        mode, iso, _, br = struct.unpack_from('<iIqi', data, o)
+        dn = struct.unpack_from('<i', data, o + 44)[0]
+        assert dn == -100 or 75 <= dn <= 90, 'already patched'
+        if mode == 2029:  # wide / 2x
+            dn_new = 33 if iso <= 6400 else (35 if iso <= 16000 else 38)
+        elif mode == 2030:  # ultrawide
+            dn_new = 36 if iso <= 5500 else 44
+            br = 35
+        else:  # mode == 2031, telephoto
+            dn_new = 28 if iso <= 5500 else (30 if iso <= 16800 else 32)
+        struct.pack_into('<i', data, o + 16, br)
+        struct.pack_into('<i', data, o + 44, dn_new)
 
     with open(file_path, 'wb') as f:
         f.write(data)
@@ -144,11 +156,13 @@ FRONT_SE_AIASD_PATCHES = [
 ]
 HDR_ON_AIASD_CAVE1 = 0x45680
 HDR_ON_AIASD_CAVE2 = 0x456A0
+HDR_ON_AIASD_CAVE3 = 0x456C0
 HDR_ON_AIASD_PATCHES = [
-    # OnProcessRequest: when CapMode (xiaomi.hdr.hdrChecker.status at *x2) is
-    # 1 (HDR-ON), do not skip XMI_HDR_ParameterDetect on MIALGO_SD == 0, and
-    # preserve XMI_HDR_ParameterDetect's *pHDRTrigger instead of overwriting it
-    # with MIALGO_SD's HDR trigger ([x20, #0x2ee8]).
+    # OnProcessRequest: when CapMode (xiaomi.hdr.hdrChecker.status at *x2 / *[sp+0x160]) is
+    # 1 (HDR-ON), do not skip XMI_HDR_ParameterDetect on MIALGO_SD == 0, preserve
+    # XMI_HDR_ParameterDetect's *pHDRTrigger instead of overwriting it with MIALGO_SD's
+    # HDR trigger ([x20, #0x2ee8]), and do not let SuperNight (SNtrigger at [x20, #0x2ba0])
+    # override forced HDR-ON with "HDR Result Conflicts ... Set Hdr Detect False!".
     (0x2A550, [a64_cond(0x2A550, 0x2BFA4, 0x54000001)],
               [a64_b(0x2A550, HDR_ON_AIASD_CAVE1)]),
     (HDR_ON_AIASD_CAVE1, [0] * 5, [
@@ -166,6 +180,15 @@ HDR_ON_AIASD_PATCHES = [
         a64_cond(HDR_ON_AIASD_CAVE2 + 12, 0x2AEC4, 0x54000000),# b.eq 0x2aec4
         0xB90842AF,                                            # str w15, [x21, #0x840]
         a64_b(HDR_ON_AIASD_CAVE2 + 20, 0x2AEC4),               # b 0x2aec4
+    ]),
+    (0x2B004, [0xB96BA283], [a64_b(0x2B004, HDR_ON_AIASD_CAVE3)]),
+    (HDR_ON_AIASD_CAVE3, [0] * 6, [
+        0xF940B3F8,                                            # ldr x24, [sp, #0x160]
+        0xB940031B,                                            # ldr w27, [x24]
+        0x7100077F,                                            # cmp w27, #1
+        a64_cond(HDR_ON_AIASD_CAVE3 + 12, 0x2B064, 0x54000000),# b.eq 0x2b064
+        0xB96BA283,                                            # ldr w3, [x20, #0x2ba0]
+        a64_b(HDR_ON_AIASD_CAVE3 + 20, 0x2B008),               # b 0x2b008
     ]),
 ]
 FRONT_SE_MIHAL_PATCHES = [
@@ -328,38 +351,87 @@ def blob_fixup_front_chromatix_lowlight(ctx, file, file_path, *args, **kwargs):
         f.write(data)
 
 
-def blob_fixup_rawhdr_denoise_wide(ctx, file, file_path, *args, **kwargs):
+def _patch_rawhdr_denoise_yaml(
+    file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
+    portrait_wgt,
+):
+    """Apply detail-preserving RawHDR MFNR, addback, and sharpen tuning."""
+    import re
+
     with open(file_path, 'r', newline='', encoding='utf-8') as f:
         data = f.read()
 
-    old_mfnr = (
+    data, n = re.subn(
+        r'    no_face_scene:.*?(?=\n\s*\n\s*face_scene:)',
+        new_no_face,
+        data,
+        flags=re.S,
+    )
+    assert n == 1, f'unexpected RawHDR no_face_scene block in {file_path}'
+
+    data, n = re.subn(
+        r'    face_scene:.*?(?=\n\s*\n\s*dump_luma_weight_map:)',
+        new_face,
+        data,
+        flags=re.S,
+    )
+    assert n == 1, f'unexpected RawHDR face_scene block in {file_path}'
+
+    old_t_wgt = (
+        '      t_wgt: \n'
+        '      [0.0,  0.0,  0.07, 0.2,\n'
+        '      0.4,  0.6,  0.8,  1.0,'
+    )
+    assert data.count(old_t_wgt) == 1, f'unexpected RawHDR t_wgt in {file_path}'
+    assert data.count(old_sharp) == 1, f'unexpected RawHDR sharpen params in {file_path}'
+    assert data.count('portrait_wgt: 0.0\n') == 1, f'unexpected RawHDR portrait_wgt in {file_path}'
+    data = data.replace(old_t_wgt, new_t_wgt)
+    data = data.replace(old_sharp, new_sharp)
+    data = data.replace('portrait_wgt: 0.0\n', f'portrait_wgt: {portrait_wgt}\n')
+
+    with open(file_path, 'w', newline='', encoding='utf-8') as f:
+        f.write(data)
+
+
+def blob_fixup_rawhdr_denoise_wide(ctx, file, file_path, *args, **kwargs):
+    new_no_face = (
+        '    no_face_scene:\n'
         '      traditional_mfnr_strength:\n'
         '        # nr_strength range[0,8] motion_ratio range[1.0, +]\n'
         '        iso0: [1.0,  1.2,  0.45, 1.0]\n'
         '        iso1: [1.8,  2.2,  0.83, 1.0]\n'
-        '        iso2: [3.8,  4.2,  1.54, 1.0]'
-    )
-    new_mfnr = (
-        '      traditional_mfnr_strength:\n'
-        '        # nr_strength range[0,8] motion_ratio range[1.0, +]\n'
-        '        iso0: [1.0,  1.2,  0.45, 1.0]\n'
-        '        iso1: [1.8,  2.2,  0.83, 1.0]\n'
-        '        iso2: [3.8,  4.2,  1.15, 1.0]'
-    )
-    old_addback = (
+        '        iso2: [3.8,  4.2,  1.15, 1.0]\n'
+        '        iso3: [7.6,  8.4,  1.15, 1.0]\n'
+        '        iso4: [15,    17,  1.18, 1.0]\n'
+        '        iso5: [28,    36,  1.18, 1.0]\n'
+        '        iso6: [58,    70,  1.18, 1.0]\n'
+        '        iso7: [112,  144,  1.18, 1.0]\n'
+        '        iso8: [224,  256,  1.18, 1.0]\n'
         '      detail_addback_weight:\n'
         '        # weight range[0,1]\n'
-        '        iso0: [1.0,  1.2,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0] \n'
-        '        iso1: [1.8,  2.2,  64,  128,  0.28,  0.28,  1.0,  1.0,  1.0,  1.0] \n'
-        '        iso2: [3.8,  4.2,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0] \n'
-        '        iso3: [7.6,  8.4,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0] \n'
-        '        iso4: [15,    17,  64,  128,  0.24,  0.24,  1.0,  1.0,  1.0,  1.0]  \n'
-        '        iso5: [28,    36,  64,  128,  0.20,  0.20,  1.0,  1.0,  1.0,  1.0]   \n'
-        '        iso6: [58,    70,  64,  128,  0.15,  0.15,  1.0,  1.0,  1.0,  1.0]  \n'
-        '        iso7: [112,  144,  64,  128,  0.15,  0.15,  1.0,  1.0,  1.0,  1.0]  \n'
-        '        iso8: [224,  256,  64,  128,  0.15,  0.15,  1.0,  1.0,  1.0,  1.0]'
+        '        iso0: [1.0,  1.2,  64,  128,  0.55,  0.55,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso1: [1.8,  2.2,  64,  128,  0.50,  0.50,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso2: [3.8,  4.2,  64,  128,  0.50,  0.50,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso3: [7.6,  8.4,  64,  128,  0.50,  0.50,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso4: [15,    17,  64,  128,  0.45,  0.45,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso5: [28,    36,  64,  128,  0.42,  0.42,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso6: [58,    70,  64,  128,  0.38,  0.38,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso7: [112,  144,  64,  128,  0.38,  0.38,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso8: [224,  256,  64,  128,  0.38,  0.38,  1.0,  1.0,  1.0,  1.0]'
     )
-    new_addback = (
+    new_face = (
+        '    face_scene:\n'
+        '      traditional_mfnr_strength:\n'
+        '        # nr_strength range[0,8] motion_ratio range[1.0, +]\n'
+        '        iso0: [1.0,  1.2,  0.45, 1.0]\n'
+        '        iso1: [1.8,  2.2,  0.83, 1.0]\n'
+        '        iso2: [3.8,  4.2,  1.15, 1.0]\n'
+        '        iso3: [7.6,  8.4,  1.54, 1.0]\n'
+        '        iso4: [15,    17,  1.54, 1.0]\n'
+        '        iso5: [28,    36,  1.54, 1.0]\n'
+        '        iso6: [58,    70,  1.54, 1.0]\n'
+        '        iso7: [112,  144,  1.54, 1.0]\n'
+        '        iso8: [224,  256,  1.54, 1.0]\n'
         '      detail_addback_weight:\n'
         '        # weight range[0,1]\n'
         '        iso0: [1.0,  1.2,  64,  128,  0.55,  0.55,  1.0,  1.0,  1.0,  1.0]\n'
@@ -372,36 +444,68 @@ def blob_fixup_rawhdr_denoise_wide(ctx, file, file_path, *args, **kwargs):
         '        iso7: [112,  144,  64,  128,  0.20,  0.20,  1.0,  1.0,  1.0,  1.0]\n'
         '        iso8: [224,  256,  64,  128,  0.20,  0.20,  1.0,  1.0,  1.0,  1.0]'
     )
-    assert data.count(old_mfnr) == 2, 'unexpected wide RawHDR MFNR table'
-    assert data.count(old_addback) == 2, 'unexpected wide RawHDR addback table'
-    assert data.count('portrait_wgt: 0.0\n') == 1, 'unexpected wide RawHDR portrait_wgt'
-    data = data.replace(old_mfnr, new_mfnr)
-    data = data.replace(old_addback, new_addback)
-    data = data.replace('portrait_wgt: 0.0\n', 'portrait_wgt: 0.45\n')
-
-    with open(file_path, 'w', newline='', encoding='utf-8') as f:
-        f.write(data)
+    old_sharp = (
+        '      amount_edge: 1.0\n'
+        '      amount_detail: 1.0\n'
+        '      E_control_min: 0.1\n'
+        '      oshoot: 0.8\n'
+    )
+    new_sharp = (
+        '      amount_edge: 1.0\n'
+        '      amount_detail: 1.10\n'
+        '      E_control_min: 0.1\n'
+        '      oshoot: 0.8\n'
+    )
+    new_t_wgt = (
+        '      t_wgt: \n'
+        '      [0.0,  0.0,  0.02, 0.12,\n'
+        '      0.35, 0.60, 0.85, 1.0,'
+    )
+    _patch_rawhdr_denoise_yaml(
+        file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
+        '0.45',
+    )
 
 
 def blob_fixup_rawhdr_denoise_uw(ctx, file, file_path, *args, **kwargs):
-    import re
-
-    with open(file_path, 'r', newline='', encoding='utf-8') as f:
-        data = f.read()
-
+    new_no_face = (
+        '    no_face_scene:\n'
+        '      traditional_mfnr_strength:\n'
+        '        # nr_strength range[0,8] motion_ratio range[1.0, +]\n'
+        '        iso0: [1.0,  1.2,  0.80, 1.0]\n'
+        '        iso1: [1.8,  2.2,  1.15, 1.0]\n'
+        '        iso2: [3.8,  4.2,  1.15, 1.0]\n'
+        '        iso3: [7.8,  8.2,  1.20, 1.0]\n'
+        '        iso4: [15.8,16.2,  1.28, 1.0]\n'
+        '        iso5: [31.9,  45,  1.32, 1.0]\n'
+        '        iso6: [60,    70,  1.40, 1.0]\n'
+        '        iso7: [120,  140,  1.40, 1.0]\n'
+        '        iso8: [200,  256,  1.40, 1.0]\n'
+        '      detail_addback_weight:\n'
+        '        # weight range[0,1]\n'
+        '        iso0: [1.0,  1.2,  64,  128,  0.75,  0.75,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso1: [1.8,  2.2,  64,  128,  0.65,  0.65,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso2: [3.8,  4.2,  64,  90,   0.62,  0.62,  1.0,  0.95, 0.9,  0.9]\n'
+        '        iso3: [7.8,  8.2,  64,  96,   0.58,  0.58,  1.0,  0.95, 0.9,  0.9]\n'
+        '        iso4: [15.8,16.2,  64,  104,  0.52,  0.52,  1.0,  0.95, 0.9,  0.9]\n'
+        '        iso5: [31.9,  45,  64,  112,  0.45,  0.45,  1.0,  0.95, 0.9,  0.9]\n'
+        '        iso6: [60,    70,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso7: [120,  140,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0]\n'
+        '        iso8: [200,  256,  64,  128,  0.30,  0.30,  1.0,  1.0,  1.0,  1.0]'
+    )
     new_face = (
         '    face_scene:\n'
         '      traditional_mfnr_strength:\n'
         '        # nr_strength range[0,8] motion_ratio range[1.0, +]\n'
         '        iso0: [1.0,  1.2,  1.25, 1.0]\n'
         '        iso1: [1.8,  2.2,  1.83, 1.0]\n'
-        '        iso2: [3.8,  4.2,  2.0,  1.0]\n'
-        '        iso3: [7.8,  8.2,  2.0,  1.0]\n'
-        '        iso4: [15.8,16.2,  2.0,  1.0]\n'
-        '        iso5: [31.9,  45,  2.0,  1.0]\n'
-        '        iso6: [60,    70,  2.0,  1.0]\n'
-        '        iso7: [120,  140,  2.0,  1.0]\n'
-        '        iso8: [200,  256,  2.0,  1.0]\n'
+        '        iso2: [3.8,  4.2,  1.40, 1.0]\n'
+        '        iso3: [7.8,  8.2,  1.54, 1.0]\n'
+        '        iso4: [15.8,16.2,  1.54, 1.0]\n'
+        '        iso5: [31.9,  45,  1.54, 1.0]\n'
+        '        iso6: [60,    70,  1.54, 1.0]\n'
+        '        iso7: [120,  140,  1.54, 1.0]\n'
+        '        iso8: [200,  256,  1.54, 1.0]\n'
         '      detail_addback_weight:\n'
         '        # weight range[0,1]\n'
         '        iso0: [1.0,  1.2,  64,  78,  0.40,  0.40,  1.0,  1.0,  1.0,  1.0]\n'
@@ -414,29 +518,41 @@ def blob_fixup_rawhdr_denoise_uw(ctx, file, file_path, *args, **kwargs):
         '        iso7: [120,  140,  64,  128, 0.12,  0.12,  1.0,  1.0,  1.0,  1.0]\n'
         '        iso8: [200,  256,  64,  128, 0.12,  0.12,  1.0,  1.0,  1.0,  1.0]'
     )
-    data, n = re.subn(
-        r'    face_scene:.*?(?=\n\s*\n\s*dump_luma_weight_map:)',
-        new_face,
-        data,
-        flags=re.S,
+    old_sharp = (
+        '      amount_edge: 0.5\n'
+        '      amount_detail: 0.5\n'
+        '      E_control_min: 0.1\n'
+        '      oshoot: 0.4\n'
     )
-    assert n == 1, 'unexpected uw RawHDR face_scene block'
-    assert data.count('portrait_wgt: 0.0\n') == 1, 'unexpected uw RawHDR portrait_wgt'
-    data = data.replace('portrait_wgt: 0.0\n', 'portrait_wgt: 0.40\n')
-
-    with open(file_path, 'w', newline='', encoding='utf-8') as f:
-        f.write(data)
+    new_sharp = (
+        '      amount_edge: 1.00\n'
+        '      amount_detail: 1.18\n'
+        '      E_control_min: 0.1\n'
+        '      oshoot: 0.8\n'
+    )
+    new_t_wgt = (
+        '      t_wgt: \n'
+        '      [0.0,  0.0,  0.02, 0.12,\n'
+        '      0.35, 0.60, 0.85, 1.0,'
+    )
+    _patch_rawhdr_denoise_yaml(
+        file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
+        '0.40',
+    )
 
 
 RAWHDR_MERGE_FIXUPS = (
     ('  uw_ai_denoise_totalgain_thresh: 4.0\n  wide_ai_denoise_totalgain_thresh: 5.0\n',
      '  uw_ai_denoise_totalgain_thresh: 8.0\n  wide_ai_denoise_totalgain_thresh: 12.0\n'),
-    ('    non_portrait:\n      y_lut0:\n        left_node: 118\n        right_node: 118\n        sigma_left: 28\n        sigma_right: 28',
-     '    non_portrait:\n      y_lut0:\n        left_node: 96\n        right_node: 96\n        sigma_left: 34\n        sigma_right: 34'),
     ('      y_lut3:\n        left_node: 138\n        right_node: 138\n        sigma_left: 40\n        sigma_right: 40',
-     '      y_lut3:\n        left_node: 108\n        right_node: 108\n        sigma_left: 32\n        sigma_right: 32'),
+     '      y_lut3:\n        left_node: 120\n        right_node: 120\n        sigma_left: 34\n        sigma_right: 34'),
+    ('    Lowlight_h_thre: 0.3\n    fusion_sec_thre_l: 220\n    fusion_sec_thre_h: 350\n',
+     '    Lowlight_h_thre: 0.15\n    fusion_sec_thre_l: 220\n    fusion_sec_thre_h: 400\n'),
     ('      mix_ev0: 1\n', '      mix_ev0: 0\n'),
-    ('      lighten_by_midmap: true\n', '      lighten_by_midmap: false\n'),
+    ('    highlight_suppress:\n      scale1_clip_h: 0.05\n      scale1_clip_l: 0.03\n      scale1_pow: 0.9\n      suppress_gain: 40\n',
+     '    highlight_suppress:\n      scale1_clip_h: 0.03\n      scale1_clip_l: 0.015\n      scale1_pow: 0.75\n      suppress_gain: 90\n'),
+    ('    dark_area_boost:\n      dark_boost_l: 0\n      dark_boost_m: 2\n      dark_boost_h: 2\n      dark_boost_thre_l: 100\n      dark_boost_thre_m: 200\n',
+     '    dark_area_boost:\n      dark_boost_l: 16\n      dark_boost_m: 24\n      dark_boost_h: 30\n      dark_boost_thre_l: 50\n      dark_boost_thre_m: 100\n'),
 )
 
 FRONT_SE_SN_NODE = '''        {
