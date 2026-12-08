@@ -102,6 +102,19 @@ def blob_fixup_replace_once(ctx, file, file_path, *pairs, **kwargs):
         f.write(data)
 
 
+def blob_fixup_byte_patch(ctx, file, file_path, patches, **kwargs):
+    # patches: (file offset, expected hex, new hex)
+    with open(file_path, 'rb') as f:
+        data = bytearray(f.read())
+    for off, old, new in patches:
+        old, new = bytes.fromhex(old), bytes.fromhex(new)
+        assert len(old) == len(new) and data[off:off + len(old)] == old, \
+            f'unexpected bytes at {off:#x} in {file_path}'
+        data[off:off + len(new)] = new
+    with open(file_path, 'wb') as f:
+        f.write(data)
+
+
 # Front SuperNight SE in photo mode
 FRONT_SE_GS_CAVE = 0x13F310
 FRONT_SE_GS_PATCHES = [
@@ -441,3 +454,72 @@ FRONT_SE_SRC_LINK = '''                "NodeInstance": "SourceBuffer"
             }
         },
 '''
+
+
+# Rear Video Bokeh (portrait video) at 4K 30fps
+VIDEO_BOKEH_4K_ENGINE_PATCHES = [
+    # libvideoBokeh: accept 3840x2160 input instead of 2400x1350, skip the
+    # full-res mask/background pre-blur passes and the CPU CoC pass, downscale
+    # the background blur canvas to 960x540 for both 1080p and 4K, and blur
+    # chroma with the same mask as luma
+    # (the CPU gaussian only supports 3x3, 5x5 and 7x7, so blur levels 8 and 9
+    # stay at 7x7 and only widen sigma)
+    (0x83C0, '75400094', '1f2003d5'),
+    (0x850C, '0125', '2801'),
+    (0x850F, '54', '14'),
+    (0x8520, 'e203271ee303271ee403271ee503271ee203152a201da94e', '8d0a40b9bf011e716d791f53abc18b1a8b5a00b9c0035fd6'),
+    (0x8540, 'a08302d1ce0f0094a007766d', '608e40f9619640f9c0035fd6'),
+    (0x89D8, 'ef3e0094', '1f2003d5'),
+    (0x8A14, 'a0a302d1990e009460064fa9', '608640f9617e40f91f2003d5'),
+    (0x8A4C, 'c7140094', '1f2003d5'),
+    (0x8A61, '92', '8e'),
+    (0x8FA1, '92', '8e'),
+    (0x9290, '600652a9', 'acfcff97'),
+    (0x9B05, 'f0', 'fc'),
+    (0x9B34, 'a800', 'e800'),
+    (0x9B39, 'f8e7', '08e8'),
+    (0x9B75, 'd0', 'e0'),
+    (0x9B85, 'e0', 'e8'),
+    (0x9B90, '68', 'a8'),
+    (0x9B95, 'e8', 'f4'),
+    (0x9BA0, '68', 'e8'),
+    (0x9BA5, 'f4e7', '00e8'),
+    (0x9BB0, 'a800', 'e800'),
+    (0x9BB5, '00', '0c'),
+    (0x9BC0, '68', 'e8'),
+    (0x9BC5, 'f8e7', '04e8'),
+    (0x9EAD, '8125', '013c'),
+    (0x9ECD, '7914', '2121'),
+    (0x9F08, '8b5a00b9', '86f9ff97'),
+    (0x1152F0, '30', '64'),
+]
+VIDEO_BOKEH_4K_NODE_PATCHES = [
+    # rearvideo node: raise the 1920x1080 VideoBokeh/VideoSegment guards to
+    # 3840x2160 and grow the segmentation and mask buffers to match
+    (0x85DE, '89', '92'),
+    (0x85E0, 'f907', 'd90f'),
+    (0x8616, '89', '92'),
+    (0x8618, 'fb07', 'db0f'),
+    (0x8FAE, '89', '92'),
+    (0x8FC0, 'e607', 'c60f'),
+    (0xA2AE, '89', '84'),
+    (0xA2B0, 'f607', 'b61f'),
+    (0xA3AA, '89', '84'),
+    (0xA3AC, 'ef07', 'af1f'),
+    (0xB651, 'e110', 'c121'),
+    (0xB666, '1e', '3c'),
+    (0xB986, '89', '92'),
+    (0xB988, 'e207', 'c20f'),
+    (0xBC91, 'e110', 'c121'),
+    (0xBCA6, '1e', '3c'),
+    (0xBE59, 'e110', 'c121'),
+    (0xBE6E, '1e', '3c'),
+    (0xBF5E, '89', '84'),
+    (0xBF60, 'e007', 'a01f'),
+    (0xC4C6, '89', '92'),
+    (0xC4CC, 'e207', 'c20f'),
+]
+VIDEO_BOKEH_4K_MASK_PATCHES = [
+    # xiaomi.rearvideo.mask vendor tag maxSize 4147200 -> 8294400 (4K mask)
+    (0x508DA9, '483f', '907e'),
+]

@@ -25,6 +25,7 @@ from camera_fixups import (
     blob_fixup_night_denoise,
     blob_fixup_elf_patch,
     blob_fixup_replace_once,
+    blob_fixup_byte_patch,
     FRONT_SE_GS_PATCHES,
     FRONT_SE_AIASD_PATCHES,
     HDR_ON_AIASD_PATCHES,
@@ -37,6 +38,9 @@ from camera_fixups import (
     RAWHDR_MERGE_FIXUPS,
     FRONT_SE_SN_NODE,
     FRONT_SE_SRC_LINK,
+    VIDEO_BOKEH_4K_ENGINE_PATCHES,
+    VIDEO_BOKEH_4K_NODE_PATCHES,
+    VIDEO_BOKEH_4K_MASK_PATCHES,
 )
 
 namespace_imports = [
@@ -101,6 +105,12 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(
             'isLargeRamPortraitRepairSupportMask=0x2e\n',
             'isLargeRamPortraitRepairSupportMask=0x15\n',
+        )
+        .regex_replace(
+            'VideoBokehConfigurations=1@5@30\\|1@6@30\\|2@5@30\\|2@6@30\\|3@5@30\\|3@6@30\\|4@5@30\\|4@6@30\n',
+            'VideoBokehConfigurations=1@5@30@6@30@8@30|2@5@30@6@30|3@5@30@6@30@8@30|'
+            '4@5@30@6@30@8@30|5@5@30@6@30@8@30|6@5@30@6@30@8@30|7@5@30@6@30@8@30|'
+            '8@5@30@6@30@8@30|9@5@30@6@30@8@30|10@5@30@6@30@8@30|11@5@30@6@30@8@30\n',
         ),
     'odm/lib64/hw/camera.qcom.so': blob_fixup()
         .call(blob_fixup_elf_patch, FRONT_GLOBAL_TUNING_PATCHES),
@@ -169,11 +179,19 @@ blob_fixups: blob_fixups_user_type = {
         .replace_needed('vendor.xiaomi.hw.touchfeature@1.0.so', 'vendor.xiaomi.hw.touchfeature@1.0_vendor.so'),
     (
         'odm/lib64/libcamxcommonutils.so',
-        'odm/lib64/hw/com.qti.chi.override.so',
-        'odm/lib64/libchifeature2.so',
         'odm/lib64/libmialgoengine.so'
     ): blob_fixup()
         .add_needed('libprocessgroup_shim.so'),
+    (
+        'odm/lib64/hw/com.qti.chi.override.so',
+        'odm/lib64/libchifeature2.so',
+    ): blob_fixup()
+        .add_needed('libprocessgroup_shim.so')
+        .call(blob_fixup_byte_patch, VIDEO_BOKEH_4K_MASK_PATCHES),
+    'odm/lib64/libvideoBokeh.so': blob_fixup()
+        .call(blob_fixup_byte_patch, VIDEO_BOKEH_4K_ENGINE_PATCHES),
+    'odm/lib64/camera/components/com.mi.node.rearvideo.so': blob_fixup()
+        .call(blob_fixup_byte_patch, VIDEO_BOKEH_4K_NODE_PATCHES),
     (
         'odm/lib64/libMiPhotoFilter.so',
         'odm/lib64/libTrueSight.so',
