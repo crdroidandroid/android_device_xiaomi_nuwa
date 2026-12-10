@@ -370,26 +370,26 @@
          the screen brightness is recalculated. See the config_ambientThresholdLevels
          description for how the constraint value is chosen. -->
      <integer-array name="config_ambientBrighteningThresholds">
-        <item>14000</item>
-        <item>12000</item>
-        <item>10400</item>
-        <item>9000</item>
-        <item>8000</item>
-        <item>7000</item>
-        <item>6000</item>
-        <item>5000</item>
-        <item>4000</item>
-        <item>3000</item>
-        <item>3000</item>
-        <item>3000</item>
-        <item>2000</item>
-        <item>2000</item>
-        <item>2000</item>
         <item>1500</item>
-        <item>1500</item>
-        <item>1500</item>
+        <item>1200</item>
         <item>1000</item>
-        <item>1000</item>
+        <item>800</item>
+        <item>700</item>
+        <item>600</item>
+        <item>500</item>
+        <item>500</item>
+        <item>450</item>
+        <item>400</item>
+        <item>350</item>
+        <item>300</item>
+        <item>250</item>
+        <item>250</item>
+        <item>200</item>
+        <item>200</item>
+        <item>200</item>
+        <item>200</item>
+        <item>150</item>
+        <item>100</item>
     </integer-array>
 
     <!-- Array of hysteresis constraint values for darkening, represented as tenths of a
