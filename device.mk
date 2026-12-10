@@ -68,6 +68,7 @@ PRODUCT_PACKAGES += \
 
 # Sensors
 PRODUCT_PACKAGES += \
+    als-compensation \
     sensors.xiaomi.v2
 
 PRODUCT_COPY_FILES += \

@@ -1,0 +1,33 @@
+type vendor_als_compensation, domain;
+type vendor_als_compensation_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(vendor_als_compensation)
+
+hwbinder_use(vendor_als_compensation)
+vndbinder_use(vendor_als_compensation)
+
+allow vendor_als_compensation fwk_sensor_hwservice:hwservice_manager find;
+binder_call(vendor_als_compensation, system_server)
+binder_call(system_server, vendor_als_compensation)
+
+allow vendor_als_compensation vendor_hal_display_config_hwservice:hwservice_manager find;
+allow vendor_als_compensation vendor_qdisplay_service:service_manager find;
+binder_call(vendor_als_compensation, hal_graphics_composer_default)
+binder_call(hal_graphics_composer_default, vendor_als_compensation)
+
+hal_client_domain(vendor_als_compensation, hal_graphics_allocator)
+allow vendor_als_compensation hal_graphics_mapper_hwservice:hwservice_manager find;
+
+allow vendor_als_compensation vendor_displayfeature_device:chr_file rw_file_perms;
+r_dir_file(vendor_als_compensation, vendor_sysfs_displayfeature)
+r_dir_file(vendor_als_compensation, vendor_sysfs_graphics)
+
+allow vendor_als_compensation mnt_vendor_file:dir search;
+allow vendor_als_compensation vendor_persist_sensors_file:dir rw_dir_perms;
+allow vendor_als_compensation vendor_persist_sensors_file:file rw_file_perms;
+
+allow vendor_als_compensation self:{ socket qipcrtr_socket } create_socket_perms;
+allowxperm vendor_als_compensation self:{ socket qipcrtr_socket } ioctl msm_sock_ipc_ioctls;
+
+set_prop(vendor_als_compensation, vendor_sensors_prop)
+get_prop(vendor_als_compensation, vendor_default_prop)

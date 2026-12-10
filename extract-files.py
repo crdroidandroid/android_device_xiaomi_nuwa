@@ -195,6 +195,8 @@ blob_fixups: blob_fixups_user_type = {
         'odm/etc/camera/mihal_overlap/proj_overlap_config.json'
     ): blob_fixup()
         .regex_replace('com.instagram.android', ''),
+    'odm/lib64/hw/vendor.xiaomi.sensor.citsensorservice@2.0-impl.so': blob_fixup()
+        .replace_needed('libdisplayconfig.qti.so', 'libdispconfig-xiaomi.so'),
     (
     'odm/lib64/hw/vendor.xiaomi.hw.touchfeature@1.0-impl.so',
     'odm/bin/hw/vendor.xiaomi.hw.touchfeature@1.0-service'

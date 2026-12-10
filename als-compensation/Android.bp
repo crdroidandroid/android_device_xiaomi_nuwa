@@ -1,0 +1,23 @@
+//
+// Copyright (C) 2026 The Mysticle
+//
+// SPDX-License-Identifier: Apache-2.0
+//
+
+cc_binary {
+    name: "als-compensation",
+    vendor: true,
+    srcs: ["main.cpp"],
+    init_rc: ["als-compensation.rc"],
+    header_libs: ["qti_display_kernel_headers"],
+    shared_libs: [
+        "libbase",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+}

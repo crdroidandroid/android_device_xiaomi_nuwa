@@ -1,0 +1,4 @@
+service vendor.als-compensation /vendor/bin/als-compensation
+    class late_start
+    user system
+    group system

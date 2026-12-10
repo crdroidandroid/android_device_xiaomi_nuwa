@@ -1193,6 +1193,11 @@ odm/etc/sensors/config/vl53l1_tof_0.json
 vendor/etc/sensors/config/chre_dynamic_sensors.json
 vendor/etc/sensors/sns_reg_config
 
+# Sensors (Light compensation)
+odm/lib64/hw/vendor.xiaomi.sensor.citsensorservice@2.0-impl.so|c00c108be21b1d63b9036ab90ba6bb890e26428f|98b3350bfacd378acfa490663a1967b960bfedbb
+odm/lib64/libssccalapi@2.0.so|91c8ea632a27abd8cfa3064cf92f74e4fe7b0672
+vendor/lib64/libdisplayconfig.qti.so:odm/lib64/libdispconfig-xiaomi.so;FIX_SONAME|8945d753bd7dee9e922d91e50da74d8b7463c6be|3859e127f5e7f429c193f489b00b318ae1e6db6b
+
 # Thermal configs
 odm/etc/setting.xml
 odm/etc/thermal-4k.conf
