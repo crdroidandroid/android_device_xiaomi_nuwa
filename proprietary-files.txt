@@ -1228,9 +1228,12 @@ vendor/etc/thermal-engine.conf
 vendor/etc/thermal-map.conf
 vendor/etc/thermald-devices.conf
 
-# Touchscreen (Firmware) - from thor OS2.0.1.0.VLACNXM
-odm/firmware/st_fts_l1.ftb|f258868a54503e0ad74d8b360a8501274c10ab9d
-odm/firmware/stm_fts_production_limits.csv|437fa1af33da23ef94107f07239435092baf58a8
+# Touchscreen (Firmware, THP) - from nuwa OS3.0.312.0.WMBCNXM
+odm/firmware/st_fts_m2.ftb|7cb3f287adb3c5e712369c1e7042c14cf90e8744
+odm/firmware/stm_fts_production_limits.csv|7bfe1695e427c4795df2f855be02606edc30ff8d
+
+# Touchscreen (THP daemon) - from nuwa OS3.0.312.0.WMBCNXM
+odm/bin/touch_report|5db1ec10042e0481128b0a9705075973a8cb6fee
 
 # Vibrator firmware
 odm/firmware/0_click_P_RTP.bin:vendor/etc/vibrator/effect_0.bin
