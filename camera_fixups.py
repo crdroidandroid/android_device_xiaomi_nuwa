@@ -225,6 +225,70 @@ FRONT_GLOBAL_TUNING_PATCHES = [
     # the CN front tuning (which lacks the global green/yellow/TL84 AWB zones).
     (0x15AD6FC, [a64_cond(0x15AD6FC, 0x15AD718, 0x54000001)], [0xD503201F]),
 ]
+A64_BL = 0x94000000
+# NCS sensor leak on a failed CamX::open().
+# open() registers the NCS sensors (gyro etc., refcounted, a heartbeat thread
+# per QSEE connection), the NCS light sensor and the shake-sensor "camera
+# open" count before ProcessCameraOpen / HALDevice::Create. Both failures
+# exit through 0x6f6570 without any of the teardown close() does, so the
+# gyro keeps streaming from the ADSP (ISPHVX "CheckHeartbeat Gyro Timeout",
+# ~200 glink IRQs/s, +15-20 mA suspended) and lens protection believes a
+# camera is still open, until the provider restarts. Seen when Lens evicted
+# the camera app mid-open (cameraserver logs a DISCONNECT with no CONNECT).
+# The cave mirrors close() exactly: w21 == 0 only on the non-VT path that
+# registered; the camera id comes from open()'s [sp, #0x18] mapped through
+# the same HAL3Module hook; every callee is refcounted.
+CAMX_OPEN_FAIL_CAVE = 0x17C50A0
+CAMX_OPEN_FAIL_EXEC_END = 0x17C5200  # executable PT_LOAD grows over zero padding
+CAMX_OPEN_FAIL_PATCHES = [
+    (0x6F6570, [a64_b(0x6F6570, 0x6F66C8)], [a64_b(0x6F6570, CAMX_OPEN_FAIL_CAVE)]),
+    (CAMX_OPEN_FAIL_CAVE, [0] * 44, [
+        0x35000575,                                                     # cbnz w21, .+0xac
+        0xA9BA7BFD,                                                     # stp x29, x30, [sp, #-0x60]!
+        0xA90153F3,                                                     # stp x19, x20, [sp, #0x10]
+        0x910003FD,                                                     # mov x29, sp
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x10, 0x70ac90, A64_BL),            # bl CamX::HAL3Module::GetInstance()
+        0xF9412C08,                                                     # ldr x8, [x0, #0x258]
+        0xB9407BE0,                                                     # ldr w0, [sp, #0x78]
+        0x2A1F03E1,                                                     # mov w1, wzr
+        0xD63F0100,                                                     # blr x8
+        0x2A0003F3,                                                     # mov w19, w0
+        0xA9027FFF,                                                     # stp xzr, xzr, [sp, #0x20]
+        0xA9037FFF,                                                     # stp xzr, xzr, [sp, #0x30]
+        0xA9047FFF,                                                     # stp xzr, xzr, [sp, #0x40]
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x34, 0x70ac90, A64_BL),            # bl CamX::HAL3Module::GetInstance()
+        0xF9410C08,                                                     # ldr x8, [x0, #0x218]
+        0x910083E1,                                                     # add x1, sp, #0x20
+        0x2A1303E0,                                                     # mov w0, w19
+        0xD63F0100,                                                     # blr x8
+        0x35000100,                                                     # cbnz w0, .+0x20
+        0xB94023F4,                                                     # ldr w20, [sp, #0x20]
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x50, 0x15800e0, A64_BL),           # bl CamX::HwInterface::GetInstance()
+        0x7100069F,                                                     # cmp w20, #0x1
+        0x54000061,                                                     # b.ne .+0xc
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x5c, 0x1587400, A64_BL),           # bl HwInterface::UnRegisterNCSFrontLightSensor()
+        0x14000002,                                                     # b .+0x8
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x64, 0x15877c0, A64_BL),           # bl HwInterface::UnRegisterNCSBackLightSensor()
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x68, 0x15800e0, A64_BL),           # bl CamX::HwInterface::GetInstance()
+        0x2A1303E1,                                                     # mov w1, w19
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x70, 0x1587b80, A64_BL),           # bl HwInterface::UnregisterNCSSensors(id)
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x74, 0x15800e0, A64_BL),           # bl CamX::HwInterface::GetInstance()
+        0xF940040F,                                                     # ldr x15, [x0, #0x8]
+        0xF94009F0,                                                     # ldr x16, [x15, #0x10]
+        0x3940DA11,                                                     # ldrb w17, [x16, #0x36]
+        0x79406A03,                                                     # ldrh w3, [x16, #0x34]
+        0xB9403201,                                                     # ldr w1, [x16, #0x30]
+        0x33101E23,                                                     # bfi w3, w17, #16, #8
+        0xB3605C61,                                                     # bfi x1, x3, #32, #24
+        0xB6380081,                                                     # tbz x1, #0x27, .+0x10
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0x98, 0x154bea0, A64_BL),           # bl CamX::ShakeSensor::GetInstance()
+        0x52800021,                                                     # mov w1, #0x1
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0xa0, 0x154d050, A64_BL),           # bl ShakeSensor::SetEnabeleStatus(1)
+        0xA94153F3,                                                     # ldp x19, x20, [sp, #0x10]
+        0xA8C67BFD,                                                     # ldp x29, x30, [sp], #0x60
+        a64_b(CAMX_OPEN_FAIL_CAVE + 0xac, 0x6f66c8),                    # b 0x6f66c8 (original target)
+    ]),
+]
 
 
 def blob_fixup_front_chromatix_lowlight(ctx, file, file_path, *args, **kwargs):

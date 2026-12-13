@@ -32,6 +32,8 @@ from camera_fixups import (
     FRONT_SE_MIHAL_PATCHES,
     HDR_ON_CHECKER_PATCHES,
     FRONT_GLOBAL_TUNING_PATCHES,
+    CAMX_OPEN_FAIL_PATCHES,
+    CAMX_OPEN_FAIL_EXEC_END,
     blob_fixup_front_chromatix_lowlight,
     blob_fixup_wide_chromatix_ev,
     blob_fixup_rawhdr_denoise_wide,
@@ -114,7 +116,8 @@ blob_fixups: blob_fixups_user_type = {
             '8@5@30@6@30@8@30|9@5@30@6@30@8@30|10@5@30@6@30@8@30|11@5@30@6@30@8@30\n',
         ),
     'odm/lib64/hw/camera.qcom.so': blob_fixup()
-        .call(blob_fixup_elf_patch, FRONT_GLOBAL_TUNING_PATCHES),
+        .call(blob_fixup_elf_patch, FRONT_GLOBAL_TUNING_PATCHES + CAMX_OPEN_FAIL_PATCHES,
+              CAMX_OPEN_FAIL_EXEC_END),
     'odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin': blob_fixup()
         .call(blob_fixup_front_chromatix_lowlight),
     'odm/etc/camera/miai_psn_config.yaml': blob_fixup()
