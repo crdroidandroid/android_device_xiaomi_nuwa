@@ -763,7 +763,6 @@ odm/lib64/libmialgo_video_seg_depth.so
 odm/lib64/libmialgoengine.so
 odm/lib64/libmibokeh_845_video.so
 odm/lib64/libmibokeh_mask.so
-odm/lib64/libmiface.so
 odm/lib64/libmiocr.so
 odm/lib64/libmiphone_capture_bokeh.so
 odm/lib64/libmiphone_capture_bokeh_front.so
@@ -1118,6 +1117,16 @@ vendor/etc/df_default.xml
 
 # Dolby
 odm/etc/dolby_vision.cfg
+
+# Face unlock
+odm/bin/hw/android.hardware.biometrics.face-aidl-service
+odm/bin/mifaced@1.0
+odm/etc/init/android.hardware.biometrics.face-aidl-service.rc
+odm/etc/init/vendor.xiaomi.hardware.miface@1.0-service.rc
+odm/etc/vintf/manifest/face-default.xml
+odm/lib64/libmiface.so
+vendor/etc/vintf/manifest/manifest_vendor.xiaomi.hardware.miface.xml
+vendor/lib64/libcamera2ndk_vendor.so:odm/lib64/libcamera2ndk_vendor-v33.so;FIX_SONAME
 
 # Fingerprint
 odm/lib64/hw/fingerprint.goodix_fod6.so:odm/lib64/hw/fingerprint.goodix_fod.default.so;FIX_SONAME

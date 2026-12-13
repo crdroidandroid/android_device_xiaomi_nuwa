@@ -33,3 +33,7 @@
 
 # Light sensor compensation
 /vendor/bin/als-compensation                                u:object_r:vendor_als_compensation_exec:s0
+
+# Face unlock
+/odm/bin/hw/android\.hardware\.biometrics\.face-aidl-service    u:object_r:hal_face_default_exec:s0
+/odm/bin/mifaced@1\.0                                           u:object_r:hal_miface_default_exec:s0

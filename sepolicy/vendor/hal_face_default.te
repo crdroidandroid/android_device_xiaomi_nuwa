@@ -1,0 +1,3 @@
+# Stock AIDL face HAL (odm) is a thin frontend for IMiFace
+hal_client_domain(hal_face_default, hal_miface)
+hwbinder_use(hal_face_default)

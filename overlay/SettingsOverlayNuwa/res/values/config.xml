@@ -26,4 +26,13 @@
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
     <!-- The radius of the enrollment progress bar, in dp -->
     <integer name="config_udfpsEnrollProgressBar">75</integer>
+
+    <!-- The stock face HAL (miface) opens the front camera itself and rejects
+         enroll without a preview surface. The front camera's only square stream
+         (2448x2448) is a protected buffer too large for the display hardware to
+         scale, which makes SurfaceFlinger fall back to GPU composition and abort,
+         so use the 640x480 stream stock MIUI Settings uses. -->
+    <bool name="config_face_enroll_hal_owns_camera">true</bool>
+    <integer name="face_preview_width">640</integer>
+    <integer name="face_preview_height">480</integer>
 </resources>

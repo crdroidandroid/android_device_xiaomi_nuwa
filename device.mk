@@ -27,6 +27,10 @@ $(call inherit-product-if-exists, vendor/bcr/bcr.mk)
 PRODUCT_PACKAGES += \
     DSPVolumeSynchronizer
     
+# Face unlock
+PRODUCT_COPY_FILES += \
+    frameworks/native/data/etc/android.hardware.biometrics.face.xml:$(TARGET_COPY_OUT_VENDOR)/etc/permissions/android.hardware.biometrics.face.xml
+
 # IFAAService
 PRODUCT_PACKAGES += \
     IFAAService
