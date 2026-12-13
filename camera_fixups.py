@@ -562,6 +562,123 @@ def blob_fixup_wide_chromatix_ev(ctx, file, file_path, *args, **kwargs):
         f.write(data)
 
 
+def blob_fixup_wide_video_ev(ctx, file, file_path, *args, **kwargs):
+    """Lower IMX989 wide video AEC FrameSA luma targets by 0.25 EV.
+
+    Video runs on sensor mode 7 (4K/1080p at 60fps) and sensor mode 2 with
+    the Video usecase (4K/1080p at 30fps). Mode 7's own FrameSA curves keep
+    targets of 41.6-45.6 up to lux index 320 and 28-32 at 360-390, where
+    photo uses 30.4-41.6 and 10-13, so dim indoor video is ~1.3 EV brighter
+    than photo and needs manual EV compensation.
+
+    Scale the targets of every video FrameSA curve by 0.84 (-0.25 EV) for
+    lux_start <= 400, leaving the very low light bins (>= 440) untouched.
+    Several of these curves are shared with photo sets (the generator
+    de-duplicates identical data), so the video sets get private copies
+    appended to the data pool and photo stays byte-identical.
+
+    Must run after blob_fixup_wide_chromatix_ev.
+    """
+    import bisect
+    import struct
+    import zlib
+
+    with open(file_path, 'rb') as f:
+        data = bytearray(f.read())
+    assert struct.unpack_from('<I', data, len(data) - 4)[0] == \
+        zlib.crc32(data[:-4]) & 0xFFFFFFFF, 'wide chromatix CRC mismatch'
+
+    ent = struct.Struct('<I32s2IiIII')  # id, name, kind, a, tag, off, size, owner
+    dir_off, n_sec = struct.unpack_from('<II', data, 0xA0)
+    secs = {}
+    for i in range(n_sec):
+        t, o, sz = struct.unpack_from('<III', data, dir_off + 12 * i)
+        secs.setdefault(t, (o, sz))
+    tab_off, tab_sz = secs[0]
+    pool_off, pool_sz = secs[1]
+    node_off, node_sz = secs[2]
+
+    entries = []
+    for i in range(tab_sz // 60):
+        e = list(ent.unpack_from(data, tab_off + 60 * i))
+        e[1] = e[1].split(b'\0', 1)[0].decode('latin1')
+        entries.append(e)
+    by_id = {e[0]: i for i, e in enumerate(entries)}
+    get = lambda e: bytes(data[pool_off + e[5]:pool_off + e[5] + e[6]])
+
+    # Mode tree: 20 byte nodes (node, type | sub << 16, value, parent, -1);
+    # type 1 = Sensor (sub = sensor mode), 2 = Usecase (sub 2 = Video).
+    nodes = {}
+    for i in range(node_sz // 20):
+        n = struct.unpack_from('<5i', data, node_off + 20 * i)
+        nodes[n[0]] = n
+
+    def mode_path(tag):
+        out, seen = [], set()
+        while tag not in seen:
+            seen.add(tag)
+            n = nodes[tag]
+            out.append((n[1] & 0xFFFF, n[1] >> 16))
+            if n[3] == tag:
+                break
+            tag = n[3]
+        return out
+
+    # Module tops point (last word of their data) at the first entry of their
+    # subtree; a FrameSA description belongs to the closest preceding start.
+    starts = []
+    for e in entries:
+        if e[2] != 0 and e[6] >= 4:
+            first = struct.unpack_from('<I', get(e), e[6] // 4 * 4 - 4)[0]
+            if first in by_id:
+                starts.append((by_id[first], e))
+    starts.sort(key=lambda s: s[0])
+    keys = [s[0] for s in starts]
+
+    extra = bytearray()
+    patched = {}
+    for idx, e in enumerate(entries):
+        if e[1] != 'description' or not get(e).startswith(b'FrameSA\0'):
+            continue
+        top = starts[bisect.bisect_right(keys, idx) - 1][1]
+        path = mode_path(top[4])
+        sensor = next((sub for ty, sub in path if ty == 1), None)
+        usecases = [sub for ty, sub in path if ty == 2]
+        if not (sensor == 7 or (sensor == 2 and 2 in usecases)):
+            continue
+        r = next(entries[j] for j in range(idx, idx + 20)
+                 if entries[j][1] == 'trigger2Data' and entries[j][6] >= 64)
+        v = list(struct.unpack('<%df' % (r[6] // 4), get(r)))
+        for q in range(0, len(v), 4):
+            if v[q] <= 400.0 and v[q + 2] > 5.0:
+                v[q + 2] = round(v[q + 2] * 0.84, 1)
+                v[q + 3] = round(v[q + 3] * 0.84, 1)
+        r[5], r[7] = pool_sz + len(extra), r[0]
+        extra += struct.pack('<%df' % len(v), *v)
+        patched[(sensor, top[4])] = v[2]
+    assert len(patched) == 10 and \
+        sorted(round(t, 1) for t in patched.values()) == \
+        [34.9, 34.9, 37.6, 37.6, 37.6, 38.3, 38.3, 38.3, 38.3, 47.0], (
+            f'unexpected video FrameSA set {sorted(patched.items())}'
+        )
+
+    for i, e in enumerate(entries):
+        ent.pack_into(data, tab_off + 60 * i, e[0], e[1].encode('latin1'), *e[2:])
+    p_end = pool_off + pool_sz
+    out = data[:p_end] + extra + data[p_end:]
+    for i in range(n_sec):
+        t, o, sz = struct.unpack_from('<III', out, dir_off + 12 * i)
+        if t == 1:
+            sz += len(extra)
+        elif o >= p_end:
+            o += len(extra)
+        struct.pack_into('<III', out, dir_off + 12 * i, t, o, sz)
+    struct.pack_into('<I', out, 0x1C, len(out) - 4)
+    struct.pack_into('<I', out, len(out) - 4, zlib.crc32(out[:-4]) & 0xFFFFFFFF)
+    with open(file_path, 'wb') as f:
+        f.write(out)
+
+
 def _patch_rawhdr_denoise_yaml(
     file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
     portrait_wgt,
