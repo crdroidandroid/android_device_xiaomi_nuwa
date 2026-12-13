@@ -679,6 +679,81 @@ def blob_fixup_wide_video_ev(ctx, file, file_path, *args, **kwargs):
         f.write(out)
 
 
+def blob_fixup_wide_video_awb(ctx, file, file_path, *args, **kwargs):
+    """Give IMX989 wide video its slow AWB temporal convergence.
+
+    Video records on sensor mode 7 (60fps) and sensor mode 2 with the Video
+    usecase (30fps). Neither mode has a tmpConvV1 set of its own, so both
+    fall back to the default set (normalConvSpeed 0.10) shared with photo;
+    the slower 0.08 sets live on sensor modes 13-18, which video never uses.
+
+    Those six sets share a single data blob. Re-parent the sensor mode 17
+    and 18 sets to the stats nodes of sensor mode 7 and of sensor mode 2's
+    Video usecase; modes 17 and 18 then use the default set like the other
+    photo modes.
+
+    Must run after blob_fixup_wide_chromatix_ev (which sets the 0.08).
+    """
+    import struct
+    import zlib
+
+    with open(file_path, 'rb') as f:
+        data = bytearray(f.read())
+    assert struct.unpack_from('<I', data, len(data) - 4)[0] == \
+        zlib.crc32(data[:-4]) & 0xFFFFFFFF, 'wide chromatix CRC mismatch'
+
+    dir_off, n_sec = struct.unpack_from('<II', data, 0xA0)
+    secs = {}
+    for i in range(n_sec):
+        t, o, sz = struct.unpack_from('<III', data, dir_off + 12 * i)
+        secs.setdefault(t, (o, sz))
+    tab_off, tab_sz = secs[0]
+    pool_off = secs[1][0]
+    node_off, node_sz = secs[2]
+
+    nodes = {}
+    for i in range(node_sz // 20):
+        n = struct.unpack_from('<5i', data, node_off + 20 * i)
+        nodes[n[0]] = n
+
+    def mode_path(tag):
+        out = []
+        while True:
+            n = nodes[tag]
+            out.append((n[1] & 0xFFFF, n[1] >> 16, n[2]))
+            if n[3] == tag:
+                return out[::-1]
+            tag = n[3]
+
+    # (type, sub, value): type 0 Default, 1 Sensor, 2 Usecase; value 6 = stats
+    move = {15072: 21966, 15594: 16908}
+    assert mode_path(15072) == [(0, 0, 0), (1, 17, 0), (1, 17, 6)]
+    assert mode_path(15594) == [(0, 0, 0), (1, 18, 0), (1, 18, 6)]
+    assert mode_path(21966) == [(0, 0, 0), (1, 7, 0), (1, 7, 6)]
+    assert mode_path(16908) == [(0, 0, 0), (1, 2, 0), (2, 2, 0), (2, 2, 6)]
+
+    moved = 0
+    for i in range(tab_sz // 60):
+        fo = tab_off + 60 * i
+        name = data[fo + 4:fo + 36].split(b'\0', 1)[0]
+        kind, _, tag, off, size = struct.unpack_from('<IIiII', data, fo + 36)
+        if kind == 0 or name != b'tmpConvV1':
+            continue
+        assert tag not in move.values(), 'video tmpConvV1 already present'
+        if tag in move:
+            speed = struct.unpack_from('<f', data, pool_off + off + 32)[0]
+            assert size == 36 and abs(speed - 0.08) < 1e-4, (
+                f'unexpected tmpConvV1 at tag {tag}: size={size} speed={speed}'
+            )
+            struct.pack_into('<i', data, fo + 44, move[tag])
+            moved += 1
+    assert moved == 2, f'unexpected tmpConvV1 move count {moved}'
+
+    struct.pack_into('<I', data, len(data) - 4, zlib.crc32(data[:-4]) & 0xFFFFFFFF)
+    with open(file_path, 'wb') as f:
+        f.write(data)
+
+
 def _patch_rawhdr_denoise_yaml(
     file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
     portrait_wgt,
