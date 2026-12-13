@@ -44,8 +44,6 @@ from camera_fixups import (
     VIDEO_BOKEH_4K_ENGINE_PATCHES,
     VIDEO_BOKEH_4K_NODE_PATCHES,
     VIDEO_BOKEH_4K_MASK_PATCHES,
-    NDK_STOP_LOOPER_UNLOCK_PATCHES,
-    FACE_FEATURES_DROP_DIVERSE_POSES_PATCHES,
 )
 
 namespace_imports = [
@@ -200,16 +198,6 @@ blob_fixups: blob_fixups_user_type = {
         'odm/etc/camera/mihal_overlap/proj_overlap_config.json'
     ): blob_fixup()
         .regex_replace('com.instagram.android', ''),
-    'odm/bin/hw/android.hardware.biometrics.face-aidl-service': blob_fixup()
-        .call(blob_fixup_elf_patch, FACE_FEATURES_DROP_DIVERSE_POSES_PATCHES),
-    'odm/lib64/libcamera2ndk_vendor-v33.so': blob_fixup()
-        .call(blob_fixup_elf_patch, NDK_STOP_LOOPER_UNLOCK_PATCHES)
-        .replace_needed('libstagefright_foundation.so', 'libstagefright_foundation-v33.so'),
-    (
-        'odm/bin/mifaced@1.0',
-        'odm/lib64/libmiface.so',
-    ): blob_fixup()
-        .replace_needed('libcamera2ndk_vendor.so', 'libcamera2ndk_vendor-v33.so'),
     'odm/lib64/hw/vendor.xiaomi.sensor.citsensorservice@2.0-impl.so': blob_fixup()
         .replace_needed('libdisplayconfig.qti.so', 'libdispconfig-xiaomi.so'),
     (

@@ -1,5 +1,2 @@
 # Touchfeature
 vendor.xiaomi.hw.touchfeature::ITouchFeature           u:object_r:hal_touchfeature_xiaomi_hwservice:s0
-
-# Face unlock
-vendor.xiaomi.hardware.miface::IMiFace                  u:object_r:hal_miface_hwservice:s0
