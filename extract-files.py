@@ -191,6 +191,16 @@ blob_fixups: blob_fixups_user_type = {
         .regex_replace(
             '<indoors_no_se_enable>1</indoors_no_se_enable>',
             '<indoors_no_se_enable>0</indoors_no_se_enable>',
+        )
+        .regex_replace(
+            r'(<dxo_nightview_3 feature="tele" enable="true">\s*'
+            r'<dxo_nightview_extreme_dark_lux>)405(<)',
+            r'\g<1>375\g<2>',
+        )
+        .regex_replace(
+            r'(<dxo_nightview_[01] feature="(?:wide_default|wide2)" enable="true">\s*'
+            r'<dxo_nightview_extreme_dark_lux>)385\.0(<)',
+            r'\g<1>360.0\g<2>',
         ),
     (
         'odm/lib64/libailab_rawhdr.so',
