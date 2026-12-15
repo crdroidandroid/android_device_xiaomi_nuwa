@@ -21,7 +21,8 @@ def blob_fixup_night_denoise(
     # default (~75-87). Replace every AI denoise value with a lighter per-lens
     # curve so fine luminance grain and texture survive instead of being
     # smeared, and lift the ultrawide brightness which stock pulls negative.
-    # Stay above 30: the library hard-switches to a much weaker path below it.
+    # 0xe36b8 clamps lAIDenoise to [0, 100] and linearly blends (100 - dn)/100
+    # of the pre-AI raw back into the AI-denoised raw (no discrete threshold).
     import struct
 
     with open(file_path, 'rb') as f:
@@ -726,11 +727,12 @@ def blob_fixup_wide_video_awb(ctx, file, file_path, *args, **kwargs):
             tag = n[3]
 
     # (type, sub, value): type 0 Default, 1 Sensor, 2 Usecase; value 6 = stats
-    move = {15072: 21966, 15594: 16908}
+    # Keep target tags ascending (16908 < 21966) so section 0 stays tag-sorted.
+    move = {15072: 16908, 15594: 21966}
     assert mode_path(15072) == [(0, 0, 0), (1, 17, 0), (1, 17, 6)]
     assert mode_path(15594) == [(0, 0, 0), (1, 18, 0), (1, 18, 6)]
-    assert mode_path(21966) == [(0, 0, 0), (1, 7, 0), (1, 7, 6)]
     assert mode_path(16908) == [(0, 0, 0), (1, 2, 0), (2, 2, 0), (2, 2, 6)]
+    assert mode_path(21966) == [(0, 0, 0), (1, 7, 0), (1, 7, 6)]
 
     moved = 0
     for i in range(tab_sz // 60):
