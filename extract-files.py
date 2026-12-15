@@ -194,8 +194,8 @@ blob_fixups: blob_fixups_user_type = {
         )
         .regex_replace(
             r'(<dxo_nightview_3 feature="tele" enable="true">\s*'
-            r'<dxo_nightview_extreme_dark_lux>)405(<)',
-            r'\g<1>375\g<2>',
+            r'<dxo_nightview_extreme_dark_lux>)(?:405|410)(\.0|)(<)',
+            r'\g<1>375\g<2>\g<3>',
         )
         .regex_replace(
             r'(<dxo_nightview_[01] feature="(?:wide_default|wide2)" enable="true">\s*'
