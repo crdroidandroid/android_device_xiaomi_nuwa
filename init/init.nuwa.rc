@@ -55,14 +55,18 @@ on boot
     chmod 0664 /proc/tp_hal_version
 
 # Front camera low-light detail profile (Balanced vs Crisp)
+# Stop vendor.camera-provider first (synchronous cgroup kill + reap) so umount
+# cannot fail with EBUSY and the HAL cannot respawn between umount and mount.
 on property:persist.vendor.camera.front_crisp=1
+    stop vendor.camera-provider
     umount /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin
     mount none /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global_crisp.bin /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin bind
-    restart vendor.camera-provider
+    start vendor.camera-provider
 
 on property:persist.vendor.camera.front_crisp=0
+    stop vendor.camera-provider
     umount /odm/lib64/camera/com.qti.tuned.nuwa_sunny_ov32c_front_global.bin
-    restart vendor.camera-provider
+    start vendor.camera-provider
 
 # Touch host processing daemon: the touch driver hands it raw frames once it
 # attaches and falls back to on-chip coordinates when it is gone.
