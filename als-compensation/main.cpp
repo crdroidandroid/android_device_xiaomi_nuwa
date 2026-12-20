@@ -11,6 +11,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -22,6 +23,8 @@
 #include <display/drm/mi_disp.h>
 #include <hidl/HidlTransportSupport.h>
 #include <utils/RefBase.h>
+
+#include "LuxGate.h"
 
 namespace {
 
@@ -35,8 +38,27 @@ constexpr size_t kServiceAlgoOffset = 0x30;
 // uses it without a null check, and it stays null when CWB init failed.
 constexpr size_t kAlgoFrameBufferManagerOffset = 0x98;
 
+// Library entry points this executable interposes; the library binds them
+// through its PLT, so the definitions below take precedence.
+constexpr char kSensorDataCallbackSymbol[] =
+        "_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE";
+constexpr char kProcessMsgSymbol[] =
+        "_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE";
+constexpr char kSscCalApiLibrary[] = "libssccalapi@2.0.so";
+
+// oem_msg as built by alsAlgo::process() to report lux to the sensor hub
+// (the sensor type is at offset 0)
+constexpr size_t kOemMsgCommandOffset = 0x4;
+constexpr size_t kOemMsgLuxOffset = 0x14;
+constexpr int32_t kOemCommandReportLux = 201;
+
 using FetchServiceFn = void* (*)(const char* name);
 using RequestFramebufferFn = void (*)(void* algo, int displayId);
+using SensorDataCallbackFn = int (*)(void* algo, int handle, const void* event);
+using ProcessMsgFn = int (*)(void* msg);
+
+std::atomic<SensorDataCallbackFn> gSensorDataCallback;
+std::atomic<ProcessMsgFn> gProcessMsg;
 
 struct Compensation {
     void* algo = nullptr;
@@ -66,6 +88,19 @@ bool loadCompensation(Compensation* out) {
         return false;
     }
 
+    // Resolve the originals of the interposed functions before the library runs
+    void* sscCalApi = dlopen(kSscCalApiLibrary, RTLD_NOW | RTLD_NOLOAD);
+    auto processMsg = sscCalApi ? reinterpret_cast<ProcessMsgFn>(dlsym(sscCalApi, kProcessMsgSymbol))
+                                : nullptr;
+    auto sensorDataCallback =
+            reinterpret_cast<SensorDataCallbackFn>(dlsym(handle, kSensorDataCallbackSymbol));
+    if (processMsg == nullptr || sensorDataCallback == nullptr) {
+        LOG(ERROR) << "missing sensor hub symbols";
+        return false;
+    }
+    gProcessMsg = processMsg;
+    gSensorDataCallback = sensorDataCallback;
+
     // The library opens its configuration through a path relative to /
     if (chdir("/") != 0) {
         PLOG(ERROR) << "chdir /";
@@ -91,6 +126,7 @@ bool loadCompensation(Compensation* out) {
         LOG(ERROR) << "light sensor algorithm not created (persist.vendor.debug.cwb.disable?)";
         return false;
     }
+    als::LuxGate::instance().init(out->algo);
     return true;
 }
 
@@ -170,6 +206,10 @@ class FrameTrigger {
                 }
                 int32_t powerMode;
                 memcpy(&powerMode, event.data, sizeof(powerMode));
+                if (powerMode == MI_DISP_POWER_ON && !mFrameEvents) {
+                    // Ambient light may have changed while the panel was off
+                    als::LuxGate::instance().reset();
+                }
                 setFrameEvents(powerMode == MI_DISP_POWER_ON);
                 break;
             }
@@ -203,6 +243,39 @@ class FrameTrigger {
 };
 
 }  // namespace
+
+extern "C" __attribute__((visibility("default"))) int alsSensorDataCallback(
+        void* algo, int handle, const void* event) __asm__(
+        "_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE");
+extern "C" __attribute__((visibility("default"))) int alsProcessMsg(void* msg) __asm__(
+        "_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE");
+
+int alsSensorDataCallback(void* algo, int handle, const void* event) {
+    als::LuxGate::instance().beforeSensorEvent();
+    return gSensorDataCallback.load()(algo, handle, event);
+}
+
+int alsProcessMsg(void* msg) {
+    int32_t command;
+    memcpy(&command, static_cast<char*>(msg) + kOemMsgCommandOffset, sizeof(command));
+    if (command != kOemCommandReportLux) {
+        return gProcessMsg.load()(msg);
+    }
+    int32_t type;
+    float lux;
+    memcpy(&type, msg, sizeof(type));
+    memcpy(&lux, static_cast<char*>(msg) + kOemMsgLuxOffset, sizeof(lux));
+    auto& gate = als::LuxGate::instance();
+    if (!gate.shouldSend(type, lux)) {
+        // Nothing reaches the hub, which keeps reporting the previous value
+        return 0;
+    }
+    int rc = gProcessMsg.load()(msg);
+    if (rc == 0) {
+        gate.sent(lux);
+    }
+    return rc;
+}
 
 int main() {
     // Same pool as the stock service: sensor events, CWB completions and

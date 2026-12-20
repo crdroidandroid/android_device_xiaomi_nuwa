@@ -7,17 +7,25 @@
 cc_binary {
     name: "als-compensation",
     vendor: true,
-    srcs: ["main.cpp"],
+    srcs: [
+        "LuxGate.cpp",
+        "main.cpp",
+    ],
     init_rc: ["als-compensation.rc"],
     header_libs: ["qti_display_kernel_headers"],
     shared_libs: [
         "libbase",
         "libhidlbase",
+        "libjsoncpp",
         "liblog",
         "libutils",
     ],
     cflags: [
         "-Wall",
         "-Werror",
+    ],
+    ldflags: [
+        "-Wl,--export-dynamic-symbol=_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE",
+        "-Wl,--export-dynamic-symbol=_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE",
     ],
 }
