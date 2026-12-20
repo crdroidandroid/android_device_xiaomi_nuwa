@@ -61,6 +61,9 @@
             </point>
         </sdrHdrRatioMap>
     </highBrightnessMode>
+    <lightSensor>
+        <type>xiaomi.sensor.ambientlight.factory</type>
+    </lightSensor>
     <ambientLightHorizonLong>3000</ambientLightHorizonLong>
     <ambientLightHorizonShort>1000</ambientLightHorizonShort>
 </displayConfiguration>
