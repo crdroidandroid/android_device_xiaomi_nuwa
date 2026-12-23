@@ -756,6 +756,150 @@ def blob_fixup_wide_video_awb(ctx, file, file_path, *args, **kwargs):
         f.write(data)
 
 
+def _se_shadow_gamma(file_path, lift, knee, feature1, expect_trees, lux_min=280.0):
+    """Lift the shadow toe of the auto-night (SE) gamma.
+
+    SE output (ArcSoft SLL raw merge, then IdealRaw2Yuv) is tone mapped by
+    the gamma15_ipe_v2 trees under Usecase 1 / Feature2 52. Their dim-light
+    curves crush the bottom of the range: on a tripod, 13-18% of a lamp-lit
+    shelf ends up below 12/255 against ~7% on the regular capture of the
+    same scene. Remap every leaf of those trees from lux index lux_min up
+    through M(y) = y + lift * (y/knee) * exp(1 - y/knee) (8-bit units), a
+    smooth toe that peaks at y = knee and fades out before the midtones.
+    Changed regions get private copies in the data pool.
+    """
+    import math
+    import struct
+    import zlib
+
+    with open(file_path, 'rb') as f:
+        data = bytearray(f.read())
+    assert struct.unpack_from('<I', data, len(data) - 4)[0] == \
+        zlib.crc32(data[:-4]) & 0xFFFFFFFF, 'chromatix CRC mismatch'
+    assert lift / knee < math.e, 'non-monotonic lift'
+
+    ent = struct.Struct('<I32s2IiIII')
+    dir_off, n_sec = struct.unpack_from('<II', data, 0xA0)
+    secs = {}
+    for i in range(n_sec):
+        t, o, sz = struct.unpack_from('<III', data, dir_off + 12 * i)
+        secs.setdefault(t, (o, sz))
+    tab_off, tab_sz = secs[0]
+    pool_off, pool_sz = secs[1]
+    node_off, node_sz = secs[2]
+    entries = []
+    for i in range(tab_sz // 60):
+        e = list(ent.unpack_from(data, tab_off + 60 * i))
+        e[1] = e[1].split(b'\0', 1)[0].decode('latin1')
+        entries.append(e)
+    by_id = {e[0]: e for e in entries}
+    get = lambda e: bytes(data[pool_off + e[5]:pool_off + e[5] + e[6]])
+    nodes = {}
+    for i in range(node_sz // 20):
+        n = struct.unpack_from('<5i', data, node_off + 20 * i)
+        nodes[n[0]] = n
+
+    def mode(tag):
+        out, seen = {}, set()
+        while tag not in seen:
+            seen.add(tag)
+            n = nodes[tag]
+            if n[1] & 0xFFFF:
+                out.setdefault(n[1] & 0xFFFF, n[1] >> 16)
+            if n[3] == tag:
+                break
+            tag = n[3]
+        return out
+
+    def leaves(top):
+        w = struct.unpack('<%dI' % (top[6] // 4), get(top))
+        cvs = next(struct.unpack('<%di' % (by_id[x][6] // 4), get(by_id[x]))
+                   for x in w if x in by_id and by_id[x][1] == 'control_var_type')
+        out = []
+
+        def walk(tid, path):
+            d = get(by_id[tid])
+            n = len(d) // 4
+            iv = struct.unpack('<%di' % n, d)
+            fv = struct.unpack('<%df' % n, d)
+            for k in range(0, n, 6):
+                p = path + ((fv[k], fv[k + 1]),)
+                if iv[k + 4] == 1:
+                    out.append((p, by_id[iv[k + 5]]))
+                else:
+                    walk(iv[k + 3], p)
+        walk(w[-1], ())
+        return cvs.index(0), out
+
+    def M(v):  # v in 0..1023
+        y = v / 4.0
+        return min(1023.0, 4.0 * (y + lift * (y / knee) * math.exp(1.0 - y / knee)))
+
+    extra = bytearray()
+    blobs = {}
+    trees, changed, picked = 0, 0, []
+    for top in entries:
+        if top[2] == 0 or top[1] != 'gamma15_ipe_v2':
+            continue
+        m = mode(top[4])
+        # mode types: 1 sensor, 2 usecase, 3 feature1, 4 feature2, 5 scene
+        if m.get(2) != 1 or m.get(4) != 52 or m.get(3) not in feature1:
+            continue
+        lux_lvl, lv = leaves(top)
+        hit = False
+        for path, reg in lv:
+            if path[lux_lvl][0] < lux_min:
+                continue
+            old = get(reg)
+            assert len(old) == 771 * 4, 'unexpected gamma15 size'
+            v = struct.unpack('<771f', old)
+            assert v[0] == 0.0 and abs(v[256] - 1023.0) < 1.0, 'unexpected gamma'
+            new = struct.pack('<771f', *[round(M(x), 3) for x in v])
+            if new not in blobs:
+                blobs[new] = pool_sz + len(extra)
+                extra += new
+            reg[5], reg[7] = blobs[new], reg[0]
+            changed += 1
+            hit = True
+        if hit:
+            trees += 1
+            picked.append(m)
+    assert changed > 0, 'no SE gamma leaves found'
+    if expect_trees is not None:
+        assert trees == expect_trees, f'unexpected SE gamma trees: {trees} {picked}'
+
+    for i, e in enumerate(entries):
+        ent.pack_into(data, tab_off + 60 * i, e[0], e[1].encode('latin1'), *e[2:])
+    p_end = pool_off + pool_sz
+    out = data[:p_end] + extra + data[p_end:]
+    for i in range(n_sec):
+        t, o, sz = struct.unpack_from('<III', out, dir_off + 12 * i)
+        if t == 1:
+            sz += len(extra)
+        elif o >= p_end:
+            o += len(extra)
+        struct.pack_into('<III', out, dir_off + 12 * i, t, o, sz)
+    struct.pack_into('<I', out, 0x1C, len(out) - 4)
+    struct.pack_into('<I', out, len(out) - 4, zlib.crc32(out[:-4]) & 0xFFFFFFFF)
+    with open(file_path, 'wb') as f:
+        f.write(out)
+
+
+def blob_fixup_tele_se_gamma(ctx, file, file_path, *args, **kwargs):
+    _se_shadow_gamma(file_path, 12, 30, (36,), 4)
+
+
+def blob_fixup_wide_se_gamma(ctx, file, file_path, *args, **kwargs):
+    # No sensor mode 1 SE tree on the wide: SE falls back to the generic
+    # raw-reprocess trees (Feature1 0), which RAW-HDR also reads; its output
+    # was verified unchanged.
+    _se_shadow_gamma(file_path, 4, 22, (0, 36), 8)
+
+
+def blob_fixup_ultra_se_gamma(ctx, file, file_path, *args, **kwargs):
+    _se_shadow_gamma(file_path, 8, 12, (36,), 3)
+
+
 def _patch_rawhdr_denoise_yaml(
     file_path, new_no_face, new_face, new_t_wgt, old_sharp, new_sharp,
     portrait_wgt,

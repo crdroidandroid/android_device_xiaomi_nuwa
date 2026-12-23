@@ -38,6 +38,9 @@ from camera_fixups import (
     blob_fixup_wide_chromatix_ev,
     blob_fixup_wide_video_ev,
     blob_fixup_wide_video_awb,
+    blob_fixup_tele_se_gamma,
+    blob_fixup_wide_se_gamma,
+    blob_fixup_ultra_se_gamma,
     blob_fixup_rawhdr_denoise_wide,
     blob_fixup_rawhdr_denoise_uw,
     RAWHDR_MERGE_FIXUPS,
@@ -183,7 +186,12 @@ blob_fixups: blob_fixups_user_type = {
     'odm/lib64/camera/com.qti.tuned.nuwa_semco_imx989_wide.bin': blob_fixup()
         .call(blob_fixup_wide_chromatix_ev)
         .call(blob_fixup_wide_video_ev)
-        .call(blob_fixup_wide_video_awb),
+        .call(blob_fixup_wide_video_awb)
+        .call(blob_fixup_wide_se_gamma),
+    'odm/lib64/camera/com.qti.tuned.nuwa_ofilm_s5kjn1_tele.bin': blob_fixup()
+        .call(blob_fixup_tele_se_gamma),
+    'odm/lib64/camera/com.qti.tuned.nuwa_ofilm_s5kjn1_ultra.bin': blob_fixup()
+        .call(blob_fixup_ultra_se_gamma),
     (
         'odm/etc/camera/sceneDetection.xml',
         'odm/etc/camera/xiaomiSceneDetection.xml',
