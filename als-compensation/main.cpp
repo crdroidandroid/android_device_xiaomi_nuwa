@@ -24,6 +24,7 @@
 #include <hidl/HidlTransportSupport.h>
 #include <utils/RefBase.h>
 
+#include "AodDither.h"
 #include "LuxGate.h"
 
 namespace {
@@ -211,6 +212,7 @@ class FrameTrigger {
                     als::LuxGate::instance().reset();
                 }
                 setFrameEvents(powerMode == MI_DISP_POWER_ON);
+                mAodDither.onPowerMode(powerMode);
                 break;
             }
             case MI_DISP_EVENT_FRAME_COMMIT:
@@ -237,6 +239,7 @@ class FrameTrigger {
     }
 
     const Compensation mCompensation;
+    als::AodDither mAodDither;
     android::base::unique_fd mFd;
     bool mFrameEvents = false;
     bool mWarnedNoCwb = false;

@@ -8,6 +8,7 @@ cc_binary {
     name: "als-compensation",
     vendor: true,
     srcs: [
+        "AodDither.cpp",
         "LuxGate.cpp",
         "main.cpp",
     ],
@@ -15,6 +16,7 @@ cc_binary {
     header_libs: ["qti_display_kernel_headers"],
     shared_libs: [
         "libbase",
+        "libbinder",
         "libhidlbase",
         "libjsoncpp",
         "liblog",
