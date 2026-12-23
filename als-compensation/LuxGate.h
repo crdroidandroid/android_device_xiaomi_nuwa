@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -29,31 +30,42 @@ class LuxGate {
     bool shouldSend(int32_t type, float lux);
     // Called when the hub took a value.
     void sent(float lux);
-    // The panel turned on: the next value always passes.
+    // The panel turned on: the library sends its next value without comparing
+    // it, and so does the gate.
     void reset();
 
   private:
     using Table = std::vector<std::pair<double, double>>;  // backlight, clear counts
 
-    bool consistent(float lux, float reported, double now, double* share);
+    void recordShare(double now);
+    double maxShare(double now) const;
+    static double now();
     double predictedLeak(const double* input) const;
     static double interpolate(const Table& table, double level);
 
     void* mAlgo = nullptr;
     std::array<Table, 3> mTables;  // full red, green and blue screens
     bool mTablesLoaded = false;
+    std::atomic<bool> mReady = false;
 
     std::mutex mLock;
     struct Sample {
         double time;
         double share;
     };
-    std::array<Sample, 16> mShares{};
+    struct Inputs {
+        double input[4];
+        double channels[4];
+    };
+    Inputs mLastInputs{};
+    std::array<Sample, 64> mShares{};
     size_t mNextShare = 0;
     float mLastLux = -1.0f;
     float mReported = -1.0f;
     double mPendingTime = -1;
-    bool mRestore = false;
+    double mLastPendingTime = -1;
+    bool mPendingAbove = false;
+    bool mHolding = false;
 };
 
 }  // namespace als

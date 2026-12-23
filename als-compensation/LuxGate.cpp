@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <pthread.h>
 #include <sstream>
 #include <string>
 
@@ -32,6 +33,8 @@ constexpr size_t kAlgoChannelsOffset = 0x4e8;
 // sends again when the new value differs by 5%.
 constexpr size_t kAlgoReportTypeOffset = 0x59c;
 constexpr size_t kAlgoLastSentLuxOffset = 0x5a0;
+// Mutex the library holds while it fills the inputs and runs the model.
+constexpr size_t kAlgoLockOffset = 0x230;
 
 // Screen R, G, B the library computes for a full white screen.
 constexpr std::array<double, 3> kWhiteInput = {127006377.83, 190933139.73, 104408060.56};
@@ -44,9 +47,13 @@ constexpr char kDefaultCalibration[] = "/odm/etc/sensors/config/lightSensorConfi
 constexpr double kModelError = 1.0;
 constexpr double kMaxShare = 0.95;
 constexpr double kShareWindowSeconds = 1.2;
-// A change measured while the panel dominates the reading has to be seen twice.
+// Values are compared with this much lux added, so that the band still has a
+// width when either of them is at or near zero.
+constexpr double kLuxFloor = 1.0;
+// A change measured while the panel dominates the reading has to last.
 constexpr double kConfirmShare = 0.3;
-constexpr double kConfirmWindowSeconds = 1.0;
+constexpr double kConfirmSeconds = 0.5;
+constexpr double kConfirmGapSeconds = 1.2;
 
 bool parseTables(const char* path, const char* group,
                  std::array<std::vector<std::pair<double, double>>, 3>* out) {
@@ -111,6 +118,8 @@ void LuxGate::init(void* algo) {
     } else {
         LOG(ERROR) << "no panel calibration tables, lux is not filtered";
     }
+    // Sensor events can arrive before this returns.
+    mReady.store(mTablesLoaded, std::memory_order_release);
 }
 
 double LuxGate::interpolate(const Table& table, double level) {
@@ -138,40 +147,57 @@ double LuxGate::predictedLeak(const double* input) const {
     return leak;
 }
 
-bool LuxGate::consistent(float lux, float reported, double now, double* share) {
-    double input[4], channels[4];
-    memcpy(input, static_cast<char*>(mAlgo) + kAlgoInputOffset, sizeof(input));
-    memcpy(channels, static_cast<char*>(mAlgo) + kAlgoChannelsOffset, sizeof(channels));
-
-    *share = kMaxShare;
-    if (channels[0] > 0 && std::isfinite(channels[0])) {
-        const double leak = predictedLeak(input);
-        if (std::isfinite(leak)) {
-            *share = std::clamp(leak / channels[0], 0.0, kMaxShare);
+void LuxGate::recordShare(double now) {
+    Inputs inputs;
+    memcpy(inputs.input, static_cast<const char*>(mAlgo) + kAlgoInputOffset, sizeof(inputs.input));
+    memcpy(inputs.channels, static_cast<const char*>(mAlgo) + kAlgoChannelsOffset,
+           sizeof(inputs.channels));
+    // Only a sample the library has not seen before counts: it does not
+    // process every sensor event, and drops them for a while after screen on.
+    if (memcmp(&inputs, &mLastInputs, sizeof(inputs)) != 0) {
+        mLastInputs = inputs;
+        double share = kMaxShare;
+        if (inputs.channels[0] > 0 && std::isfinite(inputs.channels[0])) {
+            const double leak = predictedLeak(inputs.input);
+            if (std::isfinite(leak)) {
+                share = std::clamp(leak / inputs.channels[0], 0.0, kMaxShare);
+            }
         }
+        mShares[mNextShare] = {now, share};
+        mNextShare = (mNextShare + 1) % mShares.size();
     }
+}
 
-    // Content may change between the capture and the integration window, so
-    // judge every value by the largest panel share seen recently.
-    mShares[mNextShare] = {now, *share};
-    mNextShare = (mNextShare + 1) % mShares.size();
-    double maxShare = 0;
+double LuxGate::maxShare(double now) const {
+    double largest = 0;
     for (const auto& sample : mShares) {
         if (now - sample.time < kShareWindowSeconds) {
-            maxShare = std::max(maxShare, sample.share);
+            largest = std::max(largest, sample.share);
         }
     }
-
-    const double band = 1 + kModelError * maxShare / (1 - maxShare);
-    return reported >= lux / band && reported <= lux * band;
+    return largest;
 }
 
 void LuxGate::beforeSensorEvent() {
-    std::lock_guard<std::mutex> lock(mLock);
-    if (mRestore && mReported >= 0) {
-        memcpy(static_cast<char*>(mAlgo) + kAlgoLastSentLuxOffset, &mReported, sizeof(mReported));
+    if (!mReady.load(std::memory_order_acquire)) {
+        return;
     }
-    mRestore = false;
+    // Same order as the library's thread, which calls shouldSend() with it held.
+    auto* algoLock = reinterpret_cast<pthread_mutex_t*>(static_cast<char*>(mAlgo) + kAlgoLockOffset);
+    pthread_mutex_lock(algoLock);
+    {
+        std::lock_guard<std::mutex> lock(mLock);
+        // Content and backlight change between the values the library sends,
+        // so follow the panel's share of the reading on every sample.
+        recordShare(now());
+        // The library stores what it computed even when it was held back, so
+        // make it compare against the reported value until a new one is sent.
+        if (mHolding && mReported >= 0) {
+            memcpy(static_cast<char*>(mAlgo) + kAlgoLastSentLuxOffset, &mReported,
+                   sizeof(mReported));
+        }
+    }
+    pthread_mutex_unlock(algoLock);
 }
 
 bool LuxGate::shouldSend(int32_t type, float lux) {
@@ -187,48 +213,71 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
 
     const float previous = mLastLux;
     mLastLux = lux;
-    if (mReported < 0 || !mTablesLoaded) {
+    if (!mTablesLoaded) {
+        return true;
+    }
+    const double time = now();
+    recordShare(time);
+    if (mReported < 0) {
         return true;
     }
 
-    const double now = static_cast<double>(android::elapsedRealtimeNano()) / 1e9;
+    // Judge every value by the largest panel share seen recently: content may
+    // change between the capture and the integration window.
+    const double share = maxShare(time);
+    const double band = 1 + kModelError * share / (1 - share);
+    const double value = lux + kLuxFloor;
+    const double reported = mReported + kLuxFloor;
     // The library smooths its output: after an error it walks back towards the
     // true value over a few seconds. Steps towards the reported value are that
-    // recovery, not a change of the ambient light.
+    // recovery, not a change of the ambient light, unless a change is already
+    // being confirmed and the value only wavers.
     const bool converging =
             previous >= 0 && std::fabs(lux - mReported) < std::fabs(previous - mReported) * 0.99f;
-    double share;
-    bool hold = consistent(lux, mReported, now, &share) || converging;
-    if (hold) {
-        mPendingTime = -1;
-    } else if (share >= kConfirmShare &&
-               (mPendingTime < 0 || now - mPendingTime > kConfirmWindowSeconds)) {
-        mPendingTime = now;
+    bool hold;
+    if (reported >= value / band && reported <= value * band) {
         hold = true;
+        mPendingTime = -1;
+    } else if (converging && mPendingTime < 0) {
+        hold = true;
+    } else if (share >= kConfirmShare) {
+        const bool above = lux > mReported;
+        if (mPendingTime < 0 || above != mPendingAbove ||
+            time - mLastPendingTime > kConfirmGapSeconds) {
+            mPendingTime = time;
+            mPendingAbove = above;
+        }
+        mLastPendingTime = time;
+        hold = time - mPendingTime < kConfirmSeconds;
     } else {
+        hold = false;
         mPendingTime = -1;
     }
     if (hold) {
-        // The library stores what it computed, so make it compare its next
-        // values against the reported one again.
-        mRestore = true;
+        mHolding = true;
         return false;
     }
     return true;
 }
 
-void LuxGate::sent(float lux) {
-    std::lock_guard<std::mutex> lock(mLock);
-    mReported = lux;
-    mRestore = false;
-}
-
 void LuxGate::reset() {
     std::lock_guard<std::mutex> lock(mLock);
+    mShares = {};
     mLastLux = -1.0f;
     mReported = -1.0f;
     mPendingTime = -1;
-    mRestore = false;
+    mHolding = false;
+}
+
+void LuxGate::sent(float lux) {
+    std::lock_guard<std::mutex> lock(mLock);
+    mReported = lux;
+    mHolding = false;
+    mPendingTime = -1;
+}
+
+double LuxGate::now() {
+    return static_cast<double>(android::elapsedRealtimeNano()) / 1e9;
 }
 
 }  // namespace als
