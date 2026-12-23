@@ -352,15 +352,39 @@
         <item>8</item>
         <item>9</item>
         <item>10</item>
-        <item>20</item>
+        <item>12</item>
+        <item>15</item>
+        <item>17</item>
+        <item>19</item>
+        <item>22</item>
+        <item>25</item>
+        <item>28</item>
         <item>30</item>
         <item>40</item>
         <item>50</item>
         <item>60</item>
         <item>70</item>
         <item>80</item>
-        <item>90</item>
         <item>100</item>
+        <item>130</item>
+        <item>160</item>
+        <item>200</item>
+        <item>250</item>
+        <item>300</item>
+        <item>360</item>
+        <item>420</item>
+        <item>500</item>
+        <item>600</item>
+        <item>800</item>
+        <item>1000</item>
+        <item>1300</item>
+        <item>1677</item>
+        <item>2000</item>
+        <item>2500</item>
+        <item>3000</item>
+        <item>4000</item>
+        <item>6000</item>
+        <item>8500</item>
     </integer-array>
 
     <!-- Array of hysteresis constraint values for brightening, represented as tenths of a
@@ -371,24 +395,48 @@
          description for how the constraint value is chosen. -->
      <integer-array name="config_ambientBrighteningThresholds">
         <item>1500</item>
-        <item>1200</item>
-        <item>1000</item>
-        <item>800</item>
-        <item>700</item>
-        <item>600</item>
-        <item>500</item>
-        <item>500</item>
-        <item>450</item>
-        <item>400</item>
-        <item>350</item>
-        <item>300</item>
-        <item>250</item>
-        <item>250</item>
-        <item>200</item>
-        <item>200</item>
-        <item>200</item>
-        <item>200</item>
-        <item>150</item>
+        <item>2334</item>
+        <item>1334</item>
+        <item>1128</item>
+        <item>1217</item>
+        <item>1277</item>
+        <item>1277</item>
+        <item>1120</item>
+        <item>933</item>
+        <item>914</item>
+        <item>820</item>
+        <item>679</item>
+        <item>1022</item>
+        <item>1406</item>
+        <item>1850</item>
+        <item>2187</item>
+        <item>2453</item>
+        <item>2600</item>
+        <item>2600</item>
+        <item>2020</item>
+        <item>1671</item>
+        <item>1439</item>
+        <item>1273</item>
+        <item>1148</item>
+        <item>974</item>
+        <item>813</item>
+        <item>713</item>
+        <item>625</item>
+        <item>556</item>
+        <item>509</item>
+        <item>471</item>
+        <item>443</item>
+        <item>416</item>
+        <item>424</item>
+        <item>443</item>
+        <item>461</item>
+        <item>474</item>
+        <item>612</item>
+        <item>777</item>
+        <item>913</item>
+        <item>913</item>
+        <item>684</item>
+        <item>100</item>
         <item>100</item>
     </integer-array>
 
@@ -402,23 +450,47 @@
         <item>853</item>
         <item>700</item>
         <item>683</item>
-        <item>666</item>
+        <item>667</item>
         <item>650</item>
-        <item>640</item>
-        <item>630</item>
-        <item>620</item>
+        <item>641</item>
+        <item>631</item>
+        <item>621</item>
         <item>610</item>
         <item>600</item>
+        <item>567</item>
+        <item>571</item>
+        <item>540</item>
+        <item>525</item>
+        <item>512</item>
         <item>500</item>
         <item>500</item>
-        <item>440</item>
-        <item>385</item>
-        <item>348</item>
-        <item>311</item>
-        <item>274</item>
-        <item>237</item>
-        <item>200</item>
-        <item>200</item>
+        <item>500</item>
+        <item>577</item>
+        <item>640</item>
+        <item>682</item>
+        <item>712</item>
+        <item>734</item>
+        <item>766</item>
+        <item>795</item>
+        <item>813</item>
+        <item>828</item>
+        <item>830</item>
+        <item>854</item>
+        <item>875</item>
+        <item>875</item>
+        <item>790</item>
+        <item>710</item>
+        <item>639</item>
+        <item>496</item>
+        <item>410</item>
+        <item>376</item>
+        <item>353</item>
+        <item>339</item>
+        <item>325</item>
+        <item>370</item>
+        <item>424</item>
+        <item>456</item>
+        <item>500</item>
     </integer-array>
 
     <!-- Stability requirements in milliseconds for accepting a new brightness level.  This is used
@@ -426,7 +498,7 @@
          when adapting to brighter or darker environments.  This parameter controls how quickly
          brightness changes occur in response to an observed change in light level that exceeds the
          hysteresis threshold. -->
-    <integer name="config_autoBrightnessBrighteningLightDebounce">1000</integer>
+    <integer name="config_autoBrightnessBrighteningLightDebounce">2000</integer>
     <integer name="config_autoBrightnessDarkeningLightDebounce">1000</integer>
 
     <!-- The display uses different gamma curves for different refresh rates. It's hard for panel
