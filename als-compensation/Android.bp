@@ -9,6 +9,7 @@ cc_binary {
     vendor: true,
     srcs: [
         "AodDither.cpp",
+        "CaptureGate.cpp",
         "LuxGate.cpp",
         "main.cpp",
     ],
@@ -29,5 +30,6 @@ cc_binary {
     ldflags: [
         "-Wl,--export-dynamic-symbol=_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE",
         "-Wl,--export-dynamic-symbol=_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE",
+        "-Wl,--export-dynamic-symbol=_ZN4algo19frameBufferCallbackEPhiiii",
     ],
 }

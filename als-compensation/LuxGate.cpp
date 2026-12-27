@@ -33,6 +33,8 @@ constexpr size_t kAlgoChannelsOffset = 0x4e8;
 // sends again when the new value differs by 5%.
 constexpr size_t kAlgoReportTypeOffset = 0x59c;
 constexpr size_t kAlgoLastSentLuxOffset = 0x5a0;
+// Stamp of the sample of the last calculation, written right before it runs
+constexpr size_t kAlgoCalculationOffset = 0x160;
 // Mutex the library holds while it fills the inputs and runs the model.
 constexpr size_t kAlgoLockOffset = 0x230;
 
@@ -53,7 +55,14 @@ constexpr double kLuxFloor = 1.0;
 // A change measured while the panel dominates the reading has to last.
 constexpr double kConfirmShare = 0.3;
 constexpr double kConfirmSeconds = 0.5;
+// Values the library sends further apart than this confirm less: between
+// them it may have calculated values back in the band without sending them.
+// Three such values confirm, and evidence older than kStaleSeconds is dropped.
 constexpr double kConfirmGapSeconds = 1.2;
+constexpr int kSparseConfirmations = 3;
+constexpr double kStaleSeconds = 3.0;
+// Covers the content capture the clear channel is compared with.
+constexpr double kBacklightWindowSeconds = 6.0;
 
 bool parseTables(const char* path, const char* group,
                  std::array<std::vector<std::pair<double, double>>, 3>* out) {
@@ -152,10 +161,14 @@ void LuxGate::recordShare(double now) {
     memcpy(inputs.input, static_cast<const char*>(mAlgo) + kAlgoInputOffset, sizeof(inputs.input));
     memcpy(inputs.channels, static_cast<const char*>(mAlgo) + kAlgoChannelsOffset,
            sizeof(inputs.channels));
+    int64_t stamp;
+    memcpy(&stamp, static_cast<const char*>(mAlgo) + kAlgoCalculationOffset, sizeof(stamp));
     // Only a sample the library has not seen before counts: it does not
     // process every sensor event, and drops them for a while after screen on.
-    if (memcmp(&inputs, &mLastInputs, sizeof(inputs)) != 0) {
+    // A new calculation counts even when its inputs repeat.
+    if (stamp != mLastShareStamp || memcmp(&inputs, &mLastInputs, sizeof(inputs)) != 0) {
         mLastInputs = inputs;
+        mLastShareStamp = stamp;
         double share = kMaxShare;
         if (inputs.channels[0] > 0 && std::isfinite(inputs.channels[0])) {
             const double leak = predictedLeak(inputs.input);
@@ -166,21 +179,48 @@ void LuxGate::recordShare(double now) {
         mShares[mNextShare] = {now, share};
         mNextShare = (mNextShare + 1) % mShares.size();
     }
+    // The highest backlight seen in each second
+    const double second = std::floor(now);
+    Level& level = mBacklights[static_cast<size_t>(second) % mBacklights.size()];
+    if (level.time != second) {
+        level = {second, mLastInputs.input[0]};
+    } else {
+        level.backlight = std::max(level.backlight, mLastInputs.input[0]);
+    }
 }
 
 double LuxGate::maxShare(double now) const {
     double largest = 0;
+    bool recent = false;
     for (const auto& sample : mShares) {
         if (now - sample.time < kShareWindowSeconds) {
             largest = std::max(largest, sample.share);
+            recent = true;
         }
+    }
+    // Without a new calculation the panel's share is still the last one known
+    if (!recent) {
+        const Sample& last = mShares[(mNextShare + mShares.size() - 1) % mShares.size()];
+        return last.time > 0 ? last.share : 0;
     }
     return largest;
 }
 
-void LuxGate::beforeSensorEvent() {
+int64_t LuxGate::calculation() const {
     if (!mReady.load(std::memory_order_acquire)) {
-        return;
+        return -1;
+    }
+    double backlight;
+    int64_t stamp;
+    memcpy(&backlight, static_cast<const char*>(mAlgo) + kAlgoInputOffset, sizeof(backlight));
+    memcpy(&stamp, static_cast<const char*>(mAlgo) + kAlgoCalculationOffset, sizeof(stamp));
+    // Without backlight the library returns before its filters
+    return backlight > 0 ? stamp : -1;
+}
+
+int64_t LuxGate::beforeSensorEvent() {
+    if (!mReady.load(std::memory_order_acquire)) {
+        return -1;
     }
     // Same order as the library's thread, which calls shouldSend() with it held.
     auto* algoLock = reinterpret_cast<pthread_mutex_t*>(static_cast<char*>(mAlgo) + kAlgoLockOffset);
@@ -197,7 +237,9 @@ void LuxGate::beforeSensorEvent() {
                    sizeof(mReported));
         }
     }
+    const int64_t stamp = calculation();
     pthread_mutex_unlock(algoLock);
+    return stamp;
 }
 
 bool LuxGate::shouldSend(int32_t type, float lux) {
@@ -241,14 +283,9 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
     } else if (converging && mPendingTime < 0) {
         hold = true;
     } else if (share >= kConfirmShare) {
-        const bool above = lux > mReported;
-        if (mPendingTime < 0 || above != mPendingAbove ||
-            time - mLastPendingTime > kConfirmGapSeconds) {
-            mPendingTime = time;
-            mPendingAbove = above;
-        }
-        mLastPendingTime = time;
-        hold = time - mPendingTime < kConfirmSeconds;
+        observePending(time, lux > mReported);
+        hold = time - mPendingTime < kConfirmSeconds ||
+               (mPendingSparse && mPendingCount < kSparseConfirmations);
     } else {
         hold = false;
         mPendingTime = -1;
@@ -260,12 +297,105 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
     return true;
 }
 
+void LuxGate::observePending(double time, bool above) {
+    if (mPendingTime < 0 || above != mPendingAbove || time - mLastPendingTime > kStaleSeconds) {
+        mPendingTime = time;
+        mPendingAbove = above;
+        mPendingCount = 0;
+        mPendingSparse = false;
+    } else if (time - mLastPendingTime > kConfirmGapSeconds) {
+        mPendingSparse = true;
+    }
+    mPendingCount++;
+    mLastPendingTime = time;
+}
+
+bool LuxGate::isLuxReport(int32_t type, float lux) {
+    if (!mReady.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mLock);
+    return eligible(type, lux);
+}
+
+bool LuxGate::eligible(int32_t type, float lux) const {
+    if (mReported < 0 || !std::isfinite(lux) || lux < 0) {
+        return false;
+    }
+    int32_t reportType;
+    memcpy(&reportType, static_cast<char*>(mAlgo) + kAlgoReportTypeOffset, sizeof(reportType));
+    return type == reportType;
+}
+
+bool LuxGate::hold(int32_t type, float lux) {
+    // Only a ready gate restores the reported value into the library
+    if (!mReady.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mLock);
+    if (!eligible(type, lux)) {
+        return false;
+    }
+    mHolding = true;
+    mLastLux = lux;
+    if (mTablesLoaded && mPendingTime >= 0) {
+        // A held value back in the band, or past it the other way, contradicts
+        // the change being confirmed
+        const double time = now();
+        recordShare(time);
+        const double share = maxShare(time);
+        const double band = 1 + kModelError * share / (1 - share);
+        const double value = lux + kLuxFloor;
+        const double reported = mReported + kLuxFloor;
+        if ((reported >= value / band && reported <= value * band) ||
+            (lux > mReported) != mPendingAbove) {
+            mPendingTime = -1;
+        } else {
+            // Still past the band the same way: the change stays pending
+            observePending(time, mPendingAbove);
+        }
+    }
+    return true;
+}
+
+double LuxGate::maxPanelClear() {
+    std::lock_guard<std::mutex> lock(mLock);
+    if (!mTablesLoaded) {
+        return INFINITY;
+    }
+    const double time = now();
+    double backlight = mLastInputs.input[0];
+    if (mReady.load(std::memory_order_acquire)) {
+        // The calculation being reported may already use a higher backlight
+        double current;
+        memcpy(&current, static_cast<const char*>(mAlgo) + kAlgoInputOffset, sizeof(current));
+        if (std::isfinite(current)) {
+            backlight = std::max(backlight, current);
+        }
+    }
+    for (const auto& level : mBacklights) {
+        if (time - level.time < kBacklightWindowSeconds + 1) {
+            backlight = std::max(backlight, level.backlight);
+        }
+    }
+    double clear = 0;
+    for (const auto& table : mTables) {
+        clear += interpolate(table, backlight);
+    }
+    return clear;
+}
+
 void LuxGate::reset() {
     std::lock_guard<std::mutex> lock(mLock);
     mShares = {};
+    mLastInputs = {};
+    mLastShareStamp = -1;
+    mBacklights = {};
     mLastLux = -1.0f;
     mReported = -1.0f;
     mPendingTime = -1;
+    mPendingCount = 0;
+    mPendingSparse = false;
     mHolding = false;
 }
 

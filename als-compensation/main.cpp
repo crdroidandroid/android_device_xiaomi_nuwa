@@ -8,6 +8,8 @@
 
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -23,8 +25,10 @@
 #include <display/drm/mi_disp.h>
 #include <hidl/HidlTransportSupport.h>
 #include <utils/RefBase.h>
+#include <utils/SystemClock.h>
 
 #include "AodDither.h"
+#include "CaptureGate.h"
 #include "LuxGate.h"
 
 namespace {
@@ -43,6 +47,7 @@ constexpr size_t kAlgoFrameBufferManagerOffset = 0x98;
 // through its PLT, so the definitions below take precedence.
 constexpr char kSensorDataCallbackSymbol[] =
         "_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE";
+constexpr char kFrameBufferCallbackSymbol[] = "_ZN4algo19frameBufferCallbackEPhiiii";
 constexpr char kProcessMsgSymbol[] =
         "_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE";
 constexpr char kSscCalApiLibrary[] = "libssccalapi@2.0.so";
@@ -53,13 +58,25 @@ constexpr size_t kOemMsgCommandOffset = 0x4;
 constexpr size_t kOemMsgLuxOffset = 0x14;
 constexpr int32_t kOemCommandReportLux = 201;
 
+// android::hardware::sensors::V1_0::Event: timestamp, sensor handle, sensor
+// type, then the data; the light sensor the library uses sends raw C, R, G, B.
+constexpr size_t kEventTimestampOffset = 0;
+constexpr size_t kEventTypeOffset = 12;
+constexpr size_t kEventDataOffset = 16;
+constexpr int32_t kRawLightSensorType = 33171111;
+
 using FetchServiceFn = void* (*)(const char* name);
 using RequestFramebufferFn = void (*)(void* algo, int displayId);
 using SensorDataCallbackFn = int (*)(void* algo, int handle, const void* event);
 using ProcessMsgFn = int (*)(void* msg);
+using FrameBufferCallbackFn = long (*)(void* algo, unsigned char* buffer, int originX, int originY,
+                                       int pitch, int rows);
 
 std::atomic<SensorDataCallbackFn> gSensorDataCallback;
 std::atomic<ProcessMsgFn> gProcessMsg;
+std::atomic<FrameBufferCallbackFn> gFrameBufferCallback;
+// Wakes the frame trigger when a sample makes a capture due
+int gCaptureWake = -1;
 
 struct Compensation {
     void* algo = nullptr;
@@ -95,12 +112,15 @@ bool loadCompensation(Compensation* out) {
                                 : nullptr;
     auto sensorDataCallback =
             reinterpret_cast<SensorDataCallbackFn>(dlsym(handle, kSensorDataCallbackSymbol));
-    if (processMsg == nullptr || sensorDataCallback == nullptr) {
+    auto frameBufferCallback =
+            reinterpret_cast<FrameBufferCallbackFn>(dlsym(handle, kFrameBufferCallbackSymbol));
+    if (processMsg == nullptr || sensorDataCallback == nullptr || frameBufferCallback == nullptr) {
         LOG(ERROR) << "missing sensor hub symbols";
         return false;
     }
     gProcessMsg = processMsg;
     gSensorDataCallback = sensorDataCallback;
+    gFrameBufferCallback = frameBufferCallback;
 
     // The library opens its configuration through a path relative to /
     if (chdir("/") != 0) {
@@ -146,29 +166,57 @@ class FrameTrigger {
         // Started in late_start with the panel on; power events correct this
         setFrameEvents(true);
 
-        alignas(disp_event_resp) uint8_t buffer[1024];
+        auto& gate = als::CaptureGate::instance();
+        pollfd fds[] = {{mFd.get(), POLLIN, 0}, {gCaptureWake, POLLIN, 0}};
         for (;;) {
-            // Blocks until events are queued, then returns all that fit
-            ssize_t rc = TEMP_FAILURE_RETRY(read(mFd, buffer, sizeof(buffer)));
-            if (rc < 0) {
-                PLOG(FATAL) << "read " << kDispFeaturePath;
+            int timeout = -1;
+            if (const int64_t deadline = gate.nextDeadline(); deadline >= 0) {
+                const int64_t wait = deadline - android::elapsedRealtimeNano();
+                timeout = wait > 0 ? static_cast<int>((wait + 999999) / 1000000) : 0;
             }
-            const size_t len = static_cast<size_t>(rc);
-            size_t offset = 0;
-            while (len - offset >= sizeof(disp_event)) {
-                auto* event = reinterpret_cast<disp_event_resp*>(buffer + offset);
-                if (event->base.length < sizeof(disp_event) ||
-                    event->base.length > len - offset) {
-                    LOG(ERROR) << "malformed display event, length " << event->base.length;
-                    break;
+            if (poll(fds, 2, timeout) < 0) {
+                if (errno == EINTR) {
+                    continue;
                 }
-                handleEvent(*event);
-                offset += event->base.length;
+                PLOG(FATAL) << "poll";
+            }
+            if ((fds[0].revents | fds[1].revents) & (POLLERR | POLLHUP | POLLNVAL)) {
+                LOG(FATAL) << "display event or wakeup descriptor failed";
+            }
+            if (fds[1].revents & POLLIN) {
+                uint64_t count;
+                (void)TEMP_FAILURE_RETRY(read(gCaptureWake, &count, sizeof(count)));
+            }
+            if (fds[0].revents & POLLIN) {
+                readEvents();
+            }
+            if (gate.takeRequest(android::elapsedRealtimeNano())) {
+                requestSample();
             }
         }
     }
 
   private:
+    void readEvents() {
+        alignas(disp_event_resp) uint8_t buffer[1024];
+        // Returns all queued events that fit
+        ssize_t rc = TEMP_FAILURE_RETRY(read(mFd, buffer, sizeof(buffer)));
+        if (rc < 0) {
+            PLOG(FATAL) << "read " << kDispFeaturePath;
+        }
+        const size_t len = static_cast<size_t>(rc);
+        size_t offset = 0;
+        while (len - offset >= sizeof(disp_event)) {
+            auto* event = reinterpret_cast<disp_event_resp*>(buffer + offset);
+            if (event->base.length < sizeof(disp_event) || event->base.length > len - offset) {
+                LOG(ERROR) << "malformed display event, length " << event->base.length;
+                break;
+            }
+            handleEvent(*event);
+            offset += event->base.length;
+        }
+    }
+
     bool setEvent(uint32_t type, bool enable) {
         disp_event_req req = {};
         req.base.flag = 0;
@@ -211,13 +259,14 @@ class FrameTrigger {
                     // Ambient light may have changed while the panel was off
                     als::LuxGate::instance().reset();
                 }
+                als::CaptureGate::instance().setActive(powerMode == MI_DISP_POWER_ON);
                 setFrameEvents(powerMode == MI_DISP_POWER_ON);
                 mAodDither.onPowerMode(powerMode);
                 break;
             }
             case MI_DISP_EVENT_FRAME_COMMIT:
                 if (mFrameEvents) {
-                    requestSample();
+                    als::CaptureGate::instance().onCommit(android::elapsedRealtimeNano());
                 }
                 break;
             default:
@@ -252,10 +301,38 @@ extern "C" __attribute__((visibility("default"))) int alsSensorDataCallback(
         "_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE");
 extern "C" __attribute__((visibility("default"))) int alsProcessMsg(void* msg) __asm__(
         "_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE");
+extern "C" __attribute__((visibility("default"))) long alsFrameBufferCallback(
+        void* algo, unsigned char* buffer, int originX, int originY, int pitch,
+        int rows) __asm__("_ZN4algo19frameBufferCallbackEPhiiii");
 
 int alsSensorDataCallback(void* algo, int handle, const void* event) {
-    als::LuxGate::instance().beforeSensorEvent();
+    // Before the gate: what the library calculated so far predates this sample
+    als::CaptureGate::instance().onCalculation(als::LuxGate::instance().beforeSensorEvent());
+    int32_t type;
+    memcpy(&type, static_cast<const char*>(event) + kEventTypeOffset, sizeof(type));
+    if (type == kRawLightSensorType) {
+        int64_t timestamp;
+        float channels[4];
+        memcpy(&timestamp, static_cast<const char*>(event) + kEventTimestampOffset,
+               sizeof(timestamp));
+        memcpy(channels, static_cast<const char*>(event) + kEventDataOffset, sizeof(channels));
+        if (als::CaptureGate::instance().onSample(timestamp, android::elapsedRealtimeNano(),
+                                                  channels)) {
+            const uint64_t one = 1;
+            (void)TEMP_FAILURE_RETRY(write(gCaptureWake, &one, sizeof(one)));
+        }
+    }
     return gSensorDataCallback.load()(algo, handle, event);
+}
+
+long alsFrameBufferCallback(void* algo, unsigned char* buffer, int originX, int originY, int pitch,
+                            int rows) {
+    als::CaptureGate::instance().onCapture(android::elapsedRealtimeNano());
+    long rc = gFrameBufferCallback.load()(algo, buffer, originX, originY, pitch, rows);
+    // A commit may have waited for this capture
+    const uint64_t one = 1;
+    (void)TEMP_FAILURE_RETRY(write(gCaptureWake, &one, sizeof(one)));
+    return rc;
 }
 
 int alsProcessMsg(void* msg) {
@@ -269,7 +346,19 @@ int alsProcessMsg(void* msg) {
     memcpy(&type, msg, sizeof(type));
     memcpy(&lux, static_cast<char*>(msg) + kOemMsgLuxOffset, sizeof(lux));
     auto& gate = als::LuxGate::instance();
-    if (!gate.shouldSend(type, lux)) {
+    auto& capture = als::CaptureGate::instance();
+    const int64_t now = android::elapsedRealtimeNano();
+    bool held = false;
+    capture.onCalculation(gate.calculation());
+    if (gate.isLuxReport(type, lux)) {
+        held = capture.unsettled(now, gate.maxPanelClear()) &&
+               gate.hold(type, lux);
+        if (capture.account(now, held)) {
+            const uint64_t one = 1;
+            (void)TEMP_FAILURE_RETRY(write(gCaptureWake, &one, sizeof(one)));
+        }
+    }
+    if (held || !gate.shouldSend(type, lux)) {
         // Nothing reaches the hub, which keeps reporting the previous value
         return 0;
     }
@@ -281,6 +370,12 @@ int alsProcessMsg(void* msg) {
 }
 
 int main() {
+    // Sensor events can arrive while the library loads
+    gCaptureWake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (gCaptureWake < 0) {
+        PLOG(FATAL) << "eventfd";
+    }
+
     // Same pool as the stock service: sensor events, CWB completions and
     // display callbacks arrive over hwbinder.
     android::hardware::configureRpcThreadpool(5, true /* callerWillJoin */);
