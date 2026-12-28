@@ -10,7 +10,9 @@ cc_binary {
     srcs: [
         "AodDither.cpp",
         "CaptureGate.cpp",
+        "LeakModel.cpp",
         "LuxGate.cpp",
+        "StockLeak.cpp",
         "main.cpp",
     ],
     init_rc: ["als-compensation.rc"],
@@ -31,5 +33,6 @@ cc_binary {
         "-Wl,--export-dynamic-symbol=_Z11process_msgPN6vendor6xiaomi6sensor16citsensorservice4V2_07oem_msgE",
         "-Wl,--export-dynamic-symbol=_ZN4algo18sensorDataCallbackEiRKN7android8hardware7sensors4V1_05EventE",
         "-Wl,--export-dynamic-symbol=_ZN4algo19frameBufferCallbackEPhiiii",
+        "-Wl,--export-dynamic-symbol=_ZN4algo24getChannelDataCalibratedEiRKNSt3__16vectorIdNS0_9allocatorIdEEEENS1_IS4_NS2_IS4_EEEES8_",
     ],
 }

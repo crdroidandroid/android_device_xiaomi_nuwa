@@ -52,6 +52,40 @@ constexpr double kShareWindowSeconds = 1.2;
 // Values are compared with this much lux added, so that the band still has a
 // width when either of them is at or near zero.
 constexpr double kLuxFloor = 1.0;
+constexpr double kRiseRatio = 2.0;
+constexpr int64_t kRiseLimitNs = 1500000000;
+// The library reports a changed value on every calculation. Reports further
+// apart than this need three of them to count, and end after kStaleSeconds.
+constexpr int64_t kEvidenceGapNs = 1200000000;
+constexpr int64_t kEvidenceStaleNs = 3000000000;
+// Several calculations can be reported at once
+constexpr int64_t kEvidenceStepNs = 20000000;
+// A value this far off for this long is a change that the band would hide, or
+// the end of an error. Errors in motion lasted up to 2.4 s in tests.
+constexpr double kLastingRiseRatio = 3.0;
+constexpr double kLastingFallRatio = 1.5;
+constexpr int64_t kLastingRiseNs = 5000000000;
+constexpr int64_t kLastingFallNs = 3000000000;
+// Our prediction of the panel light can be this much too high, but usually is
+// within the smaller one. A fall between them, or one without our prediction,
+// can be its error and has to last longer.
+constexpr double kOwnLeakError = 0.15;
+constexpr double kOwnLeakUsualError = 0.05;
+constexpr int64_t kLastingFallUnknownNs = 10000000000;
+// Lux per clear count of the ambient light: 0.0145 measured under LED light,
+// more keeps a value longer.
+constexpr double kLuxPerCount = 0.015;
+// Light with much infrared gives fewer lux per count, and some values read
+// above the usual ratio.
+constexpr double kMinLuxPerCount = 0.005;
+constexpr double kMaxLuxPerCount = 0.019;
+// A full white screen read at most 1.08 times its calibrated counts.
+constexpr double kPanelClearMargin = 1.5;
+// While ambient light dominates, settled values this far off on one side for
+// this long show an error of the reported one that the band would keep.
+constexpr double kSteadyRatio = 1.08;
+constexpr int64_t kSteadyNs = 3000000000;
+constexpr float kSteadyMinLux = 10.0f;
 // A change measured while the panel dominates the reading has to last.
 constexpr double kConfirmShare = 0.3;
 constexpr double kConfirmSeconds = 0.5;
@@ -225,6 +259,7 @@ int64_t LuxGate::beforeSensorEvent() {
     // Same order as the library's thread, which calls shouldSend() with it held.
     auto* algoLock = reinterpret_cast<pthread_mutex_t*>(static_cast<char*>(mAlgo) + kAlgoLockOffset);
     pthread_mutex_lock(algoLock);
+    const int64_t stamp = calculation();
     {
         std::lock_guard<std::mutex> lock(mLock);
         // Content and backlight change between the values the library sends,
@@ -236,13 +271,182 @@ int64_t LuxGate::beforeSensorEvent() {
             memcpy(static_cast<char*>(mAlgo) + kAlgoLastSentLuxOffset, &mReported,
                    sizeof(mReported));
         }
+        mRise.observe(stamp);
+        mLasting.observe(stamp);
+        mSteady.observe(stamp);
     }
-    const int64_t stamp = calculation();
     pthread_mutex_unlock(algoLock);
     return stamp;
 }
 
-bool LuxGate::shouldSend(int32_t type, float lux) {
+// The library reports nothing once its lux is back at the reported value. The
+// newest calculation may not have reported yet, so only the one before it can
+// tell.
+void LuxGate::Evidence::observe(int64_t calculation) {
+    if (since >= 0 && calculation > stamp) {
+        if (nextStamp < 0) {
+            nextStamp = calculation;
+        } else if (calculation > nextStamp) {
+            since = -1;
+        }
+    }
+}
+
+void LuxGate::Evidence::support(int64_t time, int64_t calculation, float lux, bool isAbove) {
+    if (since >= 0 &&
+        (isAbove != above || time - last > kEvidenceStaleNs ||
+         (nextStamp >= 0 && calculation > nextStamp))) {
+        since = -1;
+    }
+    if (since < 0) {
+        since = time;
+        jump = -1;
+        count = 0;
+        sparse = false;
+        above = isAbove;
+        nearest = lux;
+    } else if (time - last > kEvidenceGapNs) {
+        sparse = true;
+    }
+    if (count == 0 || time - last > kEvidenceStepNs) {
+        count++;
+    }
+    last = time;
+    stamp = calculation;
+    nextStamp = -1;
+    nearest = above ? std::min(nearest, lux) : std::max(nearest, lux);
+}
+
+// Whether lux can be sent after changes on this side lasted for duration. One
+// much further off than what lasted is a new error or a new change, and has to
+// last itself unless the value comes back. So does each further one.
+bool LuxGate::Evidence::due(int64_t time, int64_t duration, float lux) {
+    if (since < 0 || time - since < duration || (sparse && count < kSparseConfirmations)) {
+        return false;
+    }
+    const auto supported = [&](float level) {
+        return above ? lux + kLuxFloor <= kRiseRatio * (level + kLuxFloor)
+                     : (lux + kLuxFloor) * kRiseRatio >= level + kLuxFloor;
+    };
+    if (supported(nearest)) {
+        jump = -1;
+        return true;
+    }
+    if (jump < 0 || !supported(jumpNearest)) {
+        jump = time;
+        jumpNearest = lux;
+    }
+    jumpNearest = above ? std::min(jumpNearest, lux) : std::max(jumpNearest, lux);
+    return time - jump >= kRiseLimitNs;
+}
+
+// Follows an armed veto on every report, including those CaptureGate holds, and
+// returns whether it is over.
+bool LuxGate::riseDue(int64_t time, float lux) {
+    if (mRise.since < 0) {
+        return false;
+    }
+    if (lux + kLuxFloor <= kRiseRatio * (mReported + kLuxFloor)) {
+        mRise.since = -1;
+        return false;
+    }
+    const int64_t since = mRise.since;
+    mRise.support(time, calculation(), lux, true);
+    if (mRise.since != since) {
+        // Out of date: shouldSend() arms it again if this value needs it
+        mRise.since = -1;
+        return false;
+    }
+    return mRise.due(time, kRiseLimitNs, lux);
+}
+
+// Whether lux was far from the reported value, on the same side, long enough
+// to be sent whatever the panel's share.
+bool LuxGate::lastingDue(int64_t time, float lux) {
+    if (!mScreenOn) {
+        return false;
+    }
+    const double value = lux + kLuxFloor;
+    const double reported = mReported + kLuxFloor;
+    const bool above = value > kLastingRiseRatio * reported;
+    if (!above && (value * kLastingFallRatio >= reported ||
+                   mReported <= maxAmbientLux(kOwnLeakUsualError))) {
+        mLasting.since = -1;
+        return false;
+    }
+    mLasting.support(time, calculation(), lux, above);
+    // False without our own prediction
+    const bool certain = mReported > maxAmbientLux(kOwnLeakError);
+    if (!certain || mLasting.since == time) {
+        mLastingCertain = certain ? time : -1;
+    } else if (mLastingCertain < 0) {
+        mLastingCertain = time;
+    }
+    int64_t duration = kLastingRiseNs;
+    if (!above) {
+        duration = certain && time - mLastingCertain >= kLastingFallNs ? kLastingFallNs
+                                                                      : kLastingFallUnknownNs;
+    }
+    return mLasting.due(time, duration, lux);
+}
+
+// The most ambient light the last clear reading can contain if our own
+// prediction of the panel light is too high by error, or NaN without one. The
+// library may have subtracted more, so a lower value does not contradict a
+// report up to this.
+double LuxGate::maxAmbientLux(double error) const {
+    const double clear = mLastInputs.channels[0];
+    const double leak = mOwnLeak.load(std::memory_order_relaxed);
+    if (!std::isfinite(clear) || clear < 0 || !std::isfinite(leak)) {
+        return NAN;
+    }
+    return std::max(clear - leak * (1 - error), 0.0) * kLuxPerCount + kLuxFloor;
+}
+
+// Whether even a full white screen leaves too much of the clear reading for the
+// reported value to be right, so that a rise needs no confirmation.
+bool LuxGate::provenRise(double time, float lux) const {
+    const double clear = mLastInputs.channels[0];
+    if (!mScreenOn || lux <= mReported || !std::isfinite(clear) || lux > clear * kMaxLuxPerCount) {
+        return false;
+    }
+    const double ambient = clear - kPanelClearMargin * panelClear(time);
+    return ambient * kMinLuxPerCount > kRiseRatio * (mReported + kLuxFloor);
+}
+
+// Whether settled values stayed on one side of the reported one and close to
+// each other while the panel is a small part of the reading.
+bool LuxGate::steadyDue(int64_t time, float lux, double share) {
+    const double value = lux + kLuxFloor;
+    const double reported = mReported + kLuxFloor;
+    const bool above = value > reported;
+    if (!mScreenOn || share >= kConfirmShare || std::max(lux, mReported) < kSteadyMinLux ||
+        (above ? value / reported : reported / value) < kSteadyRatio) {
+        mSteady.since = -1;
+        return false;
+    }
+    // One that does not fit the ones before starts over
+    const double nearest = mSteady.nearest + kLuxFloor;
+    if (std::max(value, nearest) >= kSteadyRatio * std::min(value, nearest)) {
+        mSteady.since = -1;
+    }
+    mSteady.support(time, calculation(), lux, above);
+    return mSteady.due(time, kSteadyNs, lux);
+}
+
+void LuxGate::setOwnLeak(double clear) {
+    mOwnLeak.store(clear, std::memory_order_relaxed);
+}
+
+void LuxGate::screenOff() {
+    std::lock_guard<std::mutex> lock(mLock);
+    mScreenOn = false;
+    mRise.since = -1;
+    mLasting.since = -1;
+    mSteady.since = -1;
+}
+
+bool LuxGate::shouldSend(int32_t type, float lux, bool uncertain) {
     std::lock_guard<std::mutex> lock(mLock);
     if (mAlgo == nullptr) {
         return true;
@@ -263,10 +467,23 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
     if (mReported < 0) {
         return true;
     }
+    if (provenRise(time, lux)) {
+        return true;
+    }
+    const int64_t boottime = android::elapsedRealtimeNano();
+    const bool riseOver = riseDue(boottime, lux);
+    if (lastingDue(boottime, lux)) {
+        return true;
+    }
 
     // Judge every value by the largest panel share seen recently: content may
     // change between the capture and the integration window.
     const double share = maxShare(time);
+    if (uncertain) {
+        mSteady.since = -1;
+    } else if (steadyDue(boottime, lux, share)) {
+        return true;
+    }
     const double band = 1 + kModelError * share / (1 - share);
     const double value = lux + kLuxFloor;
     const double reported = mReported + kLuxFloor;
@@ -277,9 +494,12 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
     const bool converging =
             previous >= 0 && std::fabs(lux - mReported) < std::fabs(previous - mReported) * 0.99f;
     bool hold;
-    if (reported >= value / band && reported <= value * band) {
+    if ((reported >= value / band && reported <= value * band) ||
+        (share >= kConfirmShare && lux < mReported && mReported <= maxAmbientLux(kOwnLeakError))) {
         hold = true;
         mPendingTime = -1;
+    } else if (riseOver) {
+        hold = false;
     } else if (converging && mPendingTime < 0) {
         hold = true;
     } else if (share >= kConfirmShare) {
@@ -289,6 +509,15 @@ bool LuxGate::shouldSend(int32_t type, float lux) {
     } else {
         hold = false;
         mPendingTime = -1;
+    }
+    // Delay only rises that would reach the hub. A high share alone
+    // cannot reject a large median after confirmation. Keep falling
+    // reports on their normal path so that a false high can recover.
+    if (!hold && !riseOver && uncertain && mScreenOn && value > kRiseRatio * reported) {
+        if (mRise.since < 0) {
+            mRise.support(boottime, calculation(), lux, true);
+        }
+        hold = true;
     }
     if (hold) {
         mHolding = true;
@@ -336,13 +565,21 @@ bool LuxGate::hold(int32_t type, float lux) {
     if (!eligible(type, lux)) {
         return false;
     }
+    const double time = now();
+    recordShare(time);
+    if (mTablesLoaded && provenRise(time, lux)) {
+        return false;
+    }
+    const int64_t boottime = android::elapsedRealtimeNano();
+    const bool riseOver = riseDue(boottime, lux);
+    if (lastingDue(boottime, lux) || riseOver) {
+        return false;
+    }
     mHolding = true;
     mLastLux = lux;
     if (mTablesLoaded && mPendingTime >= 0) {
         // A held value back in the band, or past it the other way, contradicts
         // the change being confirmed
-        const double time = now();
-        recordShare(time);
         const double share = maxShare(time);
         const double band = 1 + kModelError * share / (1 - share);
         const double value = lux + kLuxFloor;
@@ -360,10 +597,10 @@ bool LuxGate::hold(int32_t type, float lux) {
 
 double LuxGate::maxPanelClear() {
     std::lock_guard<std::mutex> lock(mLock);
-    if (!mTablesLoaded) {
-        return INFINITY;
-    }
-    const double time = now();
+    return mTablesLoaded ? panelClear(now()) : INFINITY;
+}
+
+double LuxGate::panelClear(double time) const {
     double backlight = mLastInputs.input[0];
     if (mReady.load(std::memory_order_acquire)) {
         // The calculation being reported may already use a higher backlight
@@ -393,17 +630,40 @@ void LuxGate::reset() {
     mBacklights = {};
     mLastLux = -1.0f;
     mReported = -1.0f;
+    mRise.since = -1;
+    mLasting.since = -1;
+    mSteady.since = -1;
     mPendingTime = -1;
     mPendingCount = 0;
     mPendingSparse = false;
     mHolding = false;
+    mScreenOn = true;
+    mOwnLeak.store(NAN, std::memory_order_relaxed);
+    mGeneration++;
 }
 
-void LuxGate::sent(float lux) {
+uint32_t LuxGate::generation() {
     std::lock_guard<std::mutex> lock(mLock);
+    return mGeneration;
+}
+
+bool LuxGate::sent(int32_t type, float lux, uint32_t generation) {
+    std::lock_guard<std::mutex> lock(mLock);
+    int32_t reportType;
+    if (mAlgo == nullptr || generation != mGeneration || !std::isfinite(lux) || lux < 0) {
+        return false;
+    }
+    memcpy(&reportType, static_cast<char*>(mAlgo) + kAlgoReportTypeOffset, sizeof(reportType));
+    if (type != reportType) {
+        return false;
+    }
     mReported = lux;
+    mRise.since = -1;
+    mLasting.since = -1;
+    mSteady.since = -1;
     mHolding = false;
     mPendingTime = -1;
+    return true;
 }
 
 double LuxGate::now() {

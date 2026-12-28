@@ -55,6 +55,8 @@ constexpr size_t kFlushCalculations = 2;
 constexpr int64_t kMaxFlush = 2000 * kMs;
 constexpr int64_t kMinRequestInterval = 150 * kMs;
 constexpr double kPanelMargin = 1.25;
+// Ambient light that stays this long at a new level is no longer a change
+constexpr int64_t kMaxEscape = 2000 * kMs;
 
 // Noise of each raw channel at count x: sqrt(a2 + c * x + (b * x)^2), fitted
 // to static black and white screens at several backlight levels.
@@ -267,6 +269,7 @@ bool CaptureGate::onSample(int64_t timestamp, int64_t now, const float* channels
         // The library pauses on these, or the clocks do not match
         mHaveLast = false;
         mHaveCandidate = false;
+        mLastRawChange = -1;
         mHistoryCount = 0;
         mLatchOk = false;
         mRequestLatchOk = false;
@@ -283,10 +286,21 @@ bool CaptureGate::onSample(int64_t timestamp, int64_t now, const float* channels
     mHaveLast = true;
     mLastStamp = timestamp;
     mLastSample = now;
+    if (!mHaveEscape || std::fabs(raw[0] - mEscapeClear) <= mPanelClear * kPanelMargin) {
+        mEscapeSince = -1;
+    } else if (mEscapeSince < 0) {
+        mEscapeSince = now;
+    } else if (now - mEscapeSince >= kMaxEscape) {
+        mEscapeClear = raw[0];
+        mEscapeSince = -1;
+    }
     if (gap > kMaxStampGap) {
         mLastGap = now;
     }
     if (!mHaveCandidate || !agrees(mCandidate, 1, raw)) {
+        if (mHaveCandidate) {
+            mLastRawChange = now;
+        }
         memcpy(mCandidate, raw, sizeof(mCandidate));
         mHaveCandidate = true;
         mLastChange = now;
@@ -451,6 +465,8 @@ void CaptureGate::setActive(bool active) {
     mMode = Mode::kLegacy;
     mHaveLast = false;
     mHaveCandidate = false;
+    mLastRawChange = -1;
+    mHaveSent = false;
     mHistoryCount = 0;
     mLatching = false;
     mHaveReference = false;
@@ -461,6 +477,8 @@ void CaptureGate::setActive(bool active) {
     mNewestCalculation = -1;
     mDoubtful = false;
     mHaveEscape = false;
+    mEscapeSince = -1;
+    mPanelClear = INFINITY;
     mHoldCredit = kMaxHold;
     mCreditTime = -1;
     mHolding = false;
@@ -527,9 +545,17 @@ int64_t CaptureGate::nextDeadline() {
     return mActive ? deadline() : -1;
 }
 
-bool CaptureGate::unsettled(int64_t now, double maxPanelClear) {
+bool CaptureGate::unsettled(int64_t now, double maxPanelClear, bool& uncertain) {
     std::lock_guard<std::mutex> lock(mLock);
     tick(now);
+    mPanelClear = maxPanelClear;
+    // A black capture can coincide with a bright integration, even across
+    // several callbacks. Use raw motion independently of mode and credit.
+    uncertain = mActive && mHaveLast && mLastCommit >= 0 &&
+                now - mLastCommit < kCommitInfluence && now - mLastSample < kSilence &&
+                mLastRawChange >= 0 && now - mLastRawChange < kCommitReportDelay &&
+                maxPanelClear > 0 && std::isfinite(maxPanelClear) &&
+                !(mHaveSent && mLast[0] - mSentClear > maxPanelClear * kPanelMargin);
     return !mExhausted && holdLocked(now, maxPanelClear);
 }
 
@@ -544,6 +570,14 @@ bool CaptureGate::account(int64_t now, bool held) {
     }
     mHolding = held;
     return mWant;
+}
+
+void CaptureGate::onSent() {
+    std::lock_guard<std::mutex> lock(mLock);
+    if (mActive && mHaveLast) {
+        mSentClear = mLast[0];
+        mHaveSent = true;
+    }
 }
 
 bool CaptureGate::holdLocked(int64_t now, double maxPanelClear) {

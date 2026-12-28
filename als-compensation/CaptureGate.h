@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 
@@ -46,10 +47,13 @@ class CaptureGate {
     // it, or still carry a result from before the capture that settled it. A
     // change of the clear channel beyond maxPanelClear, the most a full white
     // screen added recently, is ambient light and passes.
-    bool unsettled(int64_t now, double maxPanelClear);
+    // uncertain also describes motion when the capture hold budget is spent.
+    bool unsettled(int64_t now, double maxPanelClear, bool& uncertain);
     // Whether the lux checked by unsettled() at now was held. Returns true
     // when a capture is due.
     bool account(int64_t now, bool held);
+    // A lux value reached the hub.
+    void onSent();
 
   private:
     enum class Mode {
@@ -144,9 +148,14 @@ class CaptureGate {
     int64_t mCalculations[4] = {};  // stamps of the last calculations
     size_t mCalculationCount = 0;
     int64_t mNewestCalculation = -1;
+    int64_t mLastRawChange = -1;  // samples last disagreed
+    bool mHaveSent = false;
+    double mSentClear = 0;  // clear channel when a lux value last reached the hub
     // The clear channel before the current holds, for ambient light escapes
     bool mHaveEscape = false;
     double mEscapeClear = 0;
+    int64_t mEscapeSince = -1;      // first of the samples beyond the panel's reach
+    double mPanelClear = INFINITY;  // maxPanelClear of the last report
     // Whether the samples since the request in flight agree with the last one
     double mRequestBefore[4] = {};
     bool mRequestLatchOk = false;

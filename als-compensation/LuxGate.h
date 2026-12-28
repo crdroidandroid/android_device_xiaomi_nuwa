@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -30,7 +31,9 @@ class LuxGate {
     // The same, read from the library's thread while it calculates.
     int64_t calculation() const;
     // Called with every lux the library is about to send.
-    bool shouldSend(int32_t type, float lux);
+    bool shouldSend(int32_t type, float lux, bool uncertain);
+    // The screen turned off or dozes: rises are no longer delayed.
+    void screenOff();
     // Holds back a lux value regardless of the panel share; returns whether
     // there is a reported value to keep.
     bool hold(int32_t type, float lux);
@@ -38,8 +41,14 @@ class LuxGate {
     bool isLuxReport(int32_t type, float lux);
     // Clear counts a full white screen adds at the highest recent backlight.
     double maxPanelClear();
-    // Called when the hub took a value.
-    void sent(float lux);
+    // Changes when the panel turns on
+    uint32_t generation();
+    // Called when the hub took a value that was checked in this generation.
+    // Returns whether it is the lux the gate compares with from now on.
+    bool sent(int32_t type, float lux, uint32_t generation);
+    // Clear counts our own model predicts for the panel in the calculation in
+    // progress, NaN when the library's prediction is used.
+    void setOwnLeak(double clear);
     // The panel turned on: the library sends its next value without comparing
     // it, and so does the gate.
     void reset();
@@ -81,6 +90,39 @@ class LuxGate {
     std::array<Level, 8> mBacklights{};  // by second
     float mLastLux = -1.0f;
     float mReported = -1.0f;
+    // Consecutive reports of a value on the same side of the reported one
+    struct Evidence {
+        int64_t since = -1;
+        int64_t jump = -1;       // first value much further off than nearest
+        int64_t last = -1;
+        int64_t stamp = -1;      // calculation of the last report
+        int64_t nextStamp = -1;  // first calculation seen after that one
+        int count = 0;
+        bool sparse = false;
+        bool above = false;
+        float nearest = 0;       // to the reported value
+        float jumpNearest = 0;   // the same since jump
+
+        void observe(int64_t calculation);
+        void support(int64_t time, int64_t calculation, float lux, bool isAbove);
+        bool due(int64_t time, int64_t duration, float lux);
+    };
+    // An otherwise sendable large rise during motion
+    Evidence mRise;
+    // Values far from the reported one, whatever the panel's share
+    Evidence mLasting;
+    // Settled values a little off the reported one while ambient light dominates
+    Evidence mSteady;
+    int64_t mLastingCertain = -1;  // since when our own prediction rules out the reported one
+    std::atomic<double> mOwnLeak = NAN;
+    bool mScreenOn = true;
+    uint32_t mGeneration = 0;
+    bool riseDue(int64_t time, float lux);
+    bool lastingDue(int64_t time, float lux);
+    bool steadyDue(int64_t time, float lux, double share);
+    double maxAmbientLux(double error) const;
+    double panelClear(double time) const;
+    bool provenRise(double time, float lux) const;
     double mPendingTime = -1;
     double mLastPendingTime = -1;
     bool mPendingAbove = false;
